@@ -13,15 +13,24 @@ namespace TracingAssertions.TUnit.Tests;
 [Timeout(10_000)]
 internal sealed class SpanIdEscapingAndSnapshotTests
 {
-    /// <summary>A tag value that starts a matching span on its first conversion to text, which is what the lookup
-    /// does while it compares tag values: the capture grows in the middle of the assertion.</summary>
+    /// <summary>A tag value that starts a matching span on its first conversion to text after <see cref="Arm"/>, which
+    /// is what the lookup does while it compares tag values: the capture grows in the middle of the assertion. Other
+    /// listeners can turn the value into text when its span stops (TUnit's HTML report does), so a test arms it only
+    /// once that span has stopped.</summary>
     private sealed class GrowsTheCapture(ActivitySource source) : IFormattable
     {
-        private int _grown;
+        private const int NotArmed = 0;
+        private const int Armed = 1;
+        private const int Grown = 2;
+
+        private int _state;
+
+        /// <summary>Lets the next conversion to text start the matching span.</summary>
+        public void Arm() => Interlocked.CompareExchange(ref _state, Armed, NotArmed);
 
         public string ToString(string? format, IFormatProvider? formatProvider)
         {
-            if (Interlocked.Exchange(ref _grown, 1) is 0)
+            if (Interlocked.CompareExchange(ref _state, Grown, Armed) is Armed)
             {
                 using var late = source.StartActivity("op", ActivityKind.Internal, default(ActivityContext))!;
                 late.SetTag("k", "wanted");
@@ -91,11 +100,13 @@ internal sealed class SpanIdEscapingAndSnapshotTests
         cancellationToken.ThrowIfCancellationRequested();
         using var source = new ActivitySource("TracingAssertions.TUnit.Tests.Snapshot.Lookup");
         using var capture = SpanCapture.ForSource("TracingAssertions.TUnit.Tests.Snapshot.Lookup");
+        var grows = new GrowsTheCapture(source);
         using (var decoy = source.StartActivity("op", ActivityKind.Internal, default(ActivityContext)))
         {
-            decoy!.SetTag("k", new GrowsTheCapture(source));
+            decoy!.SetTag("k", grows);
         }
 
+        grows.Arm();
         var result = SpanCaptureAssertions.HasSpanWithTag(capture, "op", "k", "wanted");
 
         // The span that "wanted" matches appeared after the search began, so the search did not see it, and the text
