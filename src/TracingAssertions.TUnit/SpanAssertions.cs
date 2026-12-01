@@ -136,7 +136,7 @@ public static class SpanAssertions
         }
 
         return AssertionResult.Failed(span.StatusDescription is { } actual
-            ? string.Concat("it had status ", span.Status.ToString(), " with description ", SpanDescriptions.Quote(actual))
+            ? string.Concat("it had status ", span.Status.ToString(), " with description '", actual, "'")
             : string.Concat("it had status ", span.Status.ToString(), " without a description"));
     }
 

@@ -231,5 +231,75 @@ internal sealed class CurrentTraceTests
 
         await Assert.That(() => capture.InCurrentTrace()).Throws<InvalidOperationException>()
             .WithMessageContaining("hierarchical ids", StringComparison.Ordinal);
+
+        // A capture in use is never disposed by a second call: "already scoped" is checked first.
+        await Assert.That(() => scoped.InCurrentTrace()).Throws<InvalidOperationException>()
+            .WithMessageContaining("already scoped", StringComparison.Ordinal);
+        await Assert.That(() => scoped.InCurrentTrace()).Throws<InvalidOperationException>();
+    }
+
+    /// <summary>On hierarchical ids the capture disposes itself before it throws, so a chained call leaves no listener
+    /// behind: a span started afterwards is not captured. A disposed capture throws on the call.</summary>
+    [Test]
+    public async Task InCurrentTrace_OnHierarchicalIds_DisposesTheCapture(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var source = new ActivitySource("TracingAssertions.Tests.CurrentTrace.Leak");
+        using var creating = Creating(source, ActivitySamplingResult.AllDataAndRecorded);
+        using var none = new NoCurrentActivity();
+        var capture = SpanCapture.ForSource(source.Name);
+        using (var hierarchical = new Activity("hierarchical"))
+        {
+            hierarchical.SetIdFormat(ActivityIdFormat.Hierarchical);
+            hierarchical.Start();
+            await Assert.That(() => capture.InCurrentTrace()).Throws<InvalidOperationException>();
+        }
+
+        source.StartActivity("after")?.Dispose();
+
+        var disposed = SpanCapture.ForSource(source.Name);
+        disposed.Dispose();
+
+        await Assert.That(capture.Captured).IsEmpty();
+        await Assert.That(() => capture.InCurrentTrace()).Throws<ObjectDisposedException>();
+        await Assert.That(() => disposed.InCurrentTrace()).Throws<ObjectDisposedException>();
+    }
+
+    /// <summary>The root a capture starts carries no Recorded flag, so the chosen sampling result decides what its
+    /// spans record; a call that loses to a capture already scoped stops the root it started, on its own flow.</summary>
+    [Test]
+    public async Task WithoutACurrentActivity_TheRootIsNotRecorded_AndALosingCallStopsItsRoot(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var none = new NoCurrentActivity();
+        using var capture = SpanCapture.ForSource("TracingAssertions.Tests.CurrentTrace.Loser").InCurrentTrace();
+        var root = Activity.Current;
+        Activity? currentAfterLosing = root;
+        Exception? lost = null;
+        Thread other;
+        using (ExecutionContext.SuppressFlow())
+        {
+            other = new Thread(() =>
+            {
+                try
+                {
+                    _ = capture.InCurrentTrace();
+                }
+                catch (InvalidOperationException exception)
+                {
+                    lost = exception;
+                }
+
+                currentAfterLosing = Activity.Current;
+            });
+            other.Start();
+        }
+
+        other.Join();
+
+        await Assert.That(root!.OperationName).IsEqualTo("TracingAssertions.CurrentTrace");
+        await Assert.That(root.Recorded).IsFalse();
+        await Assert.That(lost).IsNotNull();
+        await Assert.That(currentAfterLosing).IsNull();
     }
 }

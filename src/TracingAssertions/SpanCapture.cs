@@ -45,6 +45,14 @@ public sealed class SpanCapture : IDisposable
     private readonly ActivityListener _listener;
     private readonly ConcurrentQueue<Activity> _captured = new();
     private TraceScope? _scope;
+
+    /// <summary>Whether the capture was disposed: set by <see cref="Dispose"/>, after which
+    /// <see cref="InCurrentTrace"/> throws.</summary>
+    private bool _disposed;
+
+    /// <summary>The message for a second <see cref="InCurrentTrace"/> call, checked before the current activity, so a
+    /// capture in use is never disposed by it.</summary>
+    private const string AlreadyScoped = "The capture is already scoped to a trace.";
     private int _ignored;
 
     private SpanCapture(Func<ActivitySource, bool> shouldListenTo, ActivitySamplingResult sampling)
@@ -85,7 +93,8 @@ public sealed class SpanCapture : IDisposable
     /// results apply to spans outside the test's trace (the report records spans in a known test trace
     /// anyway).</remarks>
     /// <param name="sourceName">The activity-source name to listen to.</param>
-    /// <param name="sampling">The sampling result the listener returns for every activity.
+    /// <param name="sampling">The sampling result the listener returns for every activity of the source (once scoped with
+    /// <see cref="InCurrentTrace"/>, for every activity of its trace; the others get <see cref="ActivitySamplingResult.None"/>).
     /// <see cref="ActivitySamplingResult.None"/> creates no activity, so nothing is captured unless
     /// another listener samples it.</param>
     /// <returns>A disposable capture; dispose it (ideally via <see langword="using"/>) to detach the
@@ -113,7 +122,8 @@ public sealed class SpanCapture : IDisposable
     /// <see cref="ActivitySource.Name"/> is one of <paramref name="sourceNames"/> (ordinal), at the
     /// given <paramref name="sampling"/> result (see <see cref="ForSource(string, ActivitySamplingResult)"/>
     /// for why this matters).</summary>
-    /// <param name="sampling">The sampling result the listener returns for every activity.
+    /// <param name="sampling">The sampling result the listener returns for every activity of the source (once scoped with
+    /// <see cref="InCurrentTrace"/>, for every activity of its trace; the others get <see cref="ActivitySamplingResult.None"/>).
     /// <see cref="ActivitySamplingResult.None"/> creates no activity, so nothing is captured unless
     /// another listener samples it.</param>
     /// <param name="sourceNames">The activity-source names to listen to. An empty array captures
@@ -153,19 +163,34 @@ public sealed class SpanCapture : IDisposable
     /// background spans), a consumer that starts a new root for a message, a request through a client that does not
     /// propagate the trace, and a span with hierarchical ids, which carry no trace id. When spans were left out, a
     /// failure of a capture-level assertion says how many. Dispose the capture in the flow that created it (a
-    /// <see langword="using"/> declaration): the root it started stays current only there.
+    /// <see langword="using"/> declaration): the root it started stays current only there. Stop the spans the test
+    /// starts before the capture is disposed: a span still running when the root stops makes that stopped root current
+    /// again when it stops itself. A negative or zero-count assertion on a scoped capture covers the trace only: a span
+    /// the code starts outside it (work queued without the execution context, a request through a client that does not
+    /// send the trace) is not in the capture, so pair such an assertion with a positive one on the same flow.
     /// </para>
     /// </remarks>
     /// <returns>This capture.</returns>
     /// <exception cref="InvalidOperationException">The capture is already scoped to a trace, or the current activity
-    /// uses hierarchical ids, which carry no trace id.</exception>
+    /// uses hierarchical ids, which carry no trace id. In the second case the capture is disposed before the exception:
+    /// chained after <c>ForSource</c>, it is not yet held by the caller, and its listener would sample the source for the
+    /// rest of the process.</exception>
+    /// <exception cref="ObjectDisposedException">The capture is disposed.</exception>
     public SpanCapture InCurrentTrace()
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        if (Volatile.Read(ref _scope) is not null)
+            throw new InvalidOperationException(AlreadyScoped);
+
         TraceScope scope;
         if (Activity.Current is { } current)
         {
             if (current.IdFormat is not ActivityIdFormat.W3C)
+            {
+                Dispose();
                 throw new InvalidOperationException("The current activity uses hierarchical ids, which carry no trace id: InCurrentTrace needs a W3C activity, or none.");
+            }
+
             scope = new TraceScope(current.TraceId);
         }
         else
@@ -177,7 +202,7 @@ public sealed class SpanCapture : IDisposable
             return this;
 
         scope.Release();
-        throw new InvalidOperationException("The capture is already scoped to a trace.");
+        throw new InvalidOperationException(AlreadyScoped);
     }
 
     /// <summary>The spans captured so far, in completion (activity-stopped) order. Each access
@@ -191,7 +216,8 @@ public sealed class SpanCapture : IDisposable
 
     /// <summary>The number of spans of the listened sources that a capture scoped with <see cref="InCurrentTrace"/> left
     /// out because they were in another trace: those it declined to sample once scoped, created by another listener or
-    /// not, and those it had captured before the scope was set. 0 for a capture that is not scoped.</summary>
+    /// not, and those it had captured before the scope was set. A span of another trace that started before the scope
+    /// and stopped after it is left out without being counted. 0 for a capture that is not scoped.</summary>
     internal int IgnoredFromOtherTraces
         => Volatile.Read(ref _ignored) + (Volatile.Read(ref _scope) is { } scope ? _captured.Count(span => !scope.Holds(span)) : 0);
 
@@ -330,6 +356,7 @@ public sealed class SpanCapture : IDisposable
     /// any.</summary>
     public void Dispose()
     {
+        Volatile.Write(ref _disposed, true);
         _listener.Dispose();
         Volatile.Read(ref _scope)?.Release();
     }
@@ -349,7 +376,6 @@ public sealed class SpanCapture : IDisposable
         {
             Root = new Activity(RootOperationName);
             Root.SetIdFormat(ActivityIdFormat.W3C);
-            Root.ActivityTraceFlags = ActivityTraceFlags.Recorded;
             Root.Start();
             TraceId = Root.TraceId;
         }

@@ -208,7 +208,8 @@ using var capture = SpanCapture.ForSource("Shop.Orders").InCurrentTrace();
 
 OrderService.Place(42);
 
-// Whole-capture assertions are safe in parallel: another test's orders are in another trace.
+// Whole-capture assertions are safe in parallel when each test has its own trace: another test's orders are in
+// another trace. A negative check covers this trace only, so pair it with a positive one on the same flow.
 await Assert.That(capture).HasSpanCount(1);
 await Assert.That(capture).HasNoSpan("order.refund");
 ```
@@ -224,18 +225,27 @@ await Assert.That(capture).HasNoSpan("order.refund");
   started under `ExecutionContext.SuppressFlow()`), the background spans of a host or service started before the
   test, a consumer that starts a new root for a message, and a request through a client that does not send the
   trace (Microsoft's `WebApplicationFactory` client).
+- **A negative or zero-count assertion covers the trace only:** `HasNoSpan` and `HasSpanCount(0)` pass when the
+  span went to another trace (work queued without the execution context, a client that does not send the trace),
+  and a failure note is written only on a failure. Pair them with a positive assertion on the same flow, such as
+  `HasSpan("order.place")`. Each test needs its own trace: an activity started in a class or assembly hook and kept
+  current puts the tests that share it in one trace.
 - **Create the capture in the test method,** before the work starts. The call is synchronous, so the root it may
   start stays current for the test; a capture created inside an awaited `async` helper, a constructor or a hook
   does not hand its root to the test body.
 - **Spans of other traces are not sampled** by a scoped capture, so it does not make another test's spans
-  recorded. When it left spans out, a capture-level failure and a `HasChildSpan` failure say how many, under the
-  tree:
+  recorded. When it left spans out, a capture-level failure and a `HasChildSpan` or `HasChildSpanCount` failure say
+  how many, after the tree (or after the line that says no spans were captured):
   `(3 span(s) of the listened sources were in other traces and left out, because this capture keeps only the trace it was scoped to)`.
   The count includes the spans of tests running in parallel on the source, so it is a hint, not a proof: when the
   span you expected is missing, run the test alone, and a count above 0 then means it went to another trace (a
   request through a client that does not send the trace, say).
 - **Dispose the capture in the test method** (a `using` declaration): the root it may start stays current only
-  in the flow that created it.
+  in the flow that created it. Stop the spans the test starts before the capture is disposed: a span still running
+  when the root stops makes the stopped root current again when it stops itself.
+- **The left-out count** covers the spans the capture declined to sample once scoped and those it held from before
+  the call; a span of another trace that started before the call and stopped after it is left out without being
+  counted.
 - **Do not use it to assert propagation:** a check that every span shares one trace cannot fail on a capture that
   keeps one trace. Assert `SharesTraceWith(...)` on an unscoped capture for that.
 
@@ -378,7 +388,7 @@ Span assertions on `Assert.That(span)` where `span` is a `System.Diagnostics.Act
 | `HasTag(key)` | The span carries a tag `key` with a non-null value. |
 | `HasTagValue(key, value)` | The span's tag `key` matches `value` (compared by invariant `ToString`). |
 | `HasStatus(status)` | The span's `Status` equals the given `ActivityStatusCode`. |
-| `HasErrorStatus(description)` *(v0.5.0+)* | The span's `Status` is `Error` and its `StatusDescription` equals `description` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. .NET keeps a description only with `Error`. The failure names the status and description the span had. |
+| `HasErrorStatus(description)` *(v0.5.0+)* | The span's `Status` is `Error` and its `StatusDescription` equals `description` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. .NET keeps a description only with `Error`. For an `Error` without a description, assert `HasStatus(ActivityStatusCode.Error)`. The failure names the status and description the span had. |
 | `HasKind(kind)` *(v0.2.0+)* | The span's `Kind` equals the given `ActivityKind` (for example `Server` for an inbound request, `Client` for an outbound call). |
 | `IsChildOf(parent)` | The span is a direct child of `parent` (same trace, `ParentSpanId` equals the parent's `SpanId`). With hierarchical activity IDs the `ParentId` is compared with the parent's `Id`; a hierarchical span is never the child of a W3C span. A span that has not started is nobody's child, also when `SetParentId` has filled in its parent ID. The failure names the span's actual parent. |
 | `IsRoot()` *(v0.2.0+)* | The span has no parent: its `ParentId` is `null` (with W3C IDs that is the same as a default `ParentSpanId`). A span that has not started is a root unless `SetParentId` gave it a parent. Inside a TUnit test, the code's spans usually have the test runner's activity as parent: see [Root spans and the test runner](#root-spans-and-the-test-runner). |
