@@ -35,7 +35,7 @@ public static class SpanCaptureAssertions
         var spans = capture.Captured;
         return SpanCapture.FindIn(spans, operationName) is not null
             ? AssertionResult.Passed
-            : AssertionResult.Failed("none did; " + SpanTreeRenderer.Describe(spans));
+            : AssertionResult.Failed("none did; " + SpanDescriptions.Captured(capture, spans));
     }
 
     /// <summary>Asserts that <paramref name="capture"/> contains a span whose
@@ -75,7 +75,7 @@ public static class SpanCaptureAssertions
             "none did (the value looked for was ",
             SpanDescriptions.QuoteValue(tagValue),
             "); ",
-            SpanTreeRenderer.Describe(spans, new SpanTreeOptions { TagKeys = [tagKey] })));
+            SpanDescriptions.Captured(capture, spans, new SpanTreeOptions { TagKeys = [tagKey] })));
     }
 
     /// <summary>Asserts that <paramref name="capture"/> contains no span whose
@@ -97,7 +97,7 @@ public static class SpanCaptureAssertions
         var spans = capture.Captured;
         return SpanCapture.FindIn(spans, operationName) is null
             ? AssertionResult.Passed
-            : AssertionResult.Failed("at least one did; " + SpanTreeRenderer.Describe(spans));
+            : AssertionResult.Failed("at least one did; " + SpanDescriptions.Captured(capture, spans));
     }
 
     /// <summary>Asserts that <paramref name="capture"/> captured exactly <paramref name="expected"/>
@@ -115,6 +115,7 @@ public static class SpanCaptureAssertions
         ArgumentOutOfRangeException.ThrowIfNegative(expected);
 
         // The count decides without copying a large capture; a mismatch decides again on the snapshot it describes.
-        return SpanDescriptions.CountResult(expected, capture.CapturedCount, () => capture.Captured);
+        return SpanDescriptions.CountResult(
+            expected, capture.CapturedCount, () => capture.Captured, spans => SpanDescriptions.Captured(capture, spans));
     }
 }

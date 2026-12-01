@@ -20,6 +20,7 @@ Span assertions on `Assert.That(span)` where `span` is a `System.Diagnostics.Act
 | `HasTag(key)` | Asserts a tag `key` is present (non-null value). |
 | `HasTagValue(key, value)` | Asserts the tag `key` matches `value` (compared by invariant `ToString`). |
 | `HasStatus(status)` | Asserts the span's `Status` equals the given `ActivityStatusCode`. |
+| `HasErrorStatus(description)` *(v0.5.0+)* | Asserts the span's `Status` is `Error` with that `StatusDescription` (ordinal). |
 | `HasKind(kind)` *(v0.2.0+)* | Asserts the span's `Kind` equals the given `ActivityKind` (for example `Server` / `Client`). |
 | `IsChildOf(parent)` | Asserts a single-hop parent/child relationship in the same trace (W3C or hierarchical activity IDs). |
 | `IsRoot()` *(v0.2.0+)* | Asserts the span has no parent (W3C or hierarchical activity IDs). |
@@ -64,9 +65,9 @@ await Assert.That(span).HasOperationName("order.created");
 ```
 
 Create the capture before the code runs (without any listener `StartActivity` returns `null` and the span is not created), assert
-after the spans stopped, and scope the assertions to a root activity the test starts
-(`capture.ChildrenOf(root)`): the listener is process-wide, so tests running in parallel see each
-other's spans, and inside a TUnit test the code's spans have the test runner's activity as parent when
+after the spans stopped, and scope the capture to the test's trace with `InCurrentTrace()` (v0.5.0+), or the
+assertions to a root activity the test starts (`capture.ChildrenOf(root)`): the listener is process-wide, so
+tests running in parallel see each other's spans, and inside a TUnit test the code's spans have the test runner's activity as parent when
 TUnit's HTML report (or another listener on TUnit's activity source) is on. `ChildrenOf`, `IsChildOf`,
 `IsRoot`, and `SharesTraceWith` compare W3C activity IDs (the .NET default) and, for spans with hierarchical IDs,
 the `ParentId`, `Id` and `RootId`; a hierarchical span is never related to a W3C span. The

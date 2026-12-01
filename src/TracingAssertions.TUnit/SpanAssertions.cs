@@ -111,6 +111,35 @@ public static class SpanAssertions
             : AssertionResult.Failed("it was " + span.Status.ToString());
     }
 
+    /// <summary>Asserts that <paramref name="span"/> has the status <see cref="ActivityStatusCode.Error"/> with the
+    /// <see cref="Activity.StatusDescription"/> <paramref name="description"/> (ordinal), as
+    /// <c>SetStatus(ActivityStatusCode.Error, description)</c> sets them.</summary>
+    /// <remarks>.NET keeps a status description only with the status <see cref="ActivityStatusCode.Error"/>, so the
+    /// assertion names that status. It is not an overload of <c>HasStatus</c> on purpose: a string second argument
+    /// would bind to the caller-expression parameter of <c>HasStatus(status)</c> and be ignored.</remarks>
+    /// <param name="span">The captured span.</param>
+    /// <param name="description">The expected status description.</param>
+    /// <returns>A passing assertion when the status is <see cref="ActivityStatusCode.Error"/> with the description;
+    /// otherwise a failing assertion naming the observed status and description.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="span"/> or <paramref name="description"/> is
+    /// <see langword="null"/>.</exception>
+    [GenerateAssertion(ExpectationMessage = "to have status Error with description '{description}'")]
+    public static AssertionResult HasErrorStatus(this Activity span, string description)
+    {
+        ArgumentNullException.ThrowIfNull(span);
+        ArgumentNullException.ThrowIfNull(description);
+
+        if (span.Status is ActivityStatusCode.Error
+            && string.Equals(span.StatusDescription, description, StringComparison.Ordinal))
+        {
+            return AssertionResult.Passed;
+        }
+
+        return AssertionResult.Failed(span.StatusDescription is { } actual
+            ? string.Concat("it had status ", span.Status.ToString(), " with description ", SpanDescriptions.Quote(actual))
+            : string.Concat("it had status ", span.Status.ToString(), " without a description"));
+    }
+
     /// <summary>Asserts that <paramref name="span"/> is a direct child of <paramref name="parent"/>: it was started
     /// while the parent was current, or with the parent's context.</summary>
     /// <remarks>With W3C activity ids (the .NET default) the span's <see cref="Activity.ParentSpanId"/> must equal
@@ -321,7 +350,7 @@ public static class SpanAssertions
         return match is not null
             ? AssertionResult<Activity>.Passed(match)
             : AssertionResult.Failed(string.Concat(
-                "it had ", SpanDescriptions.Children(children), "; ", SpanTreeRenderer.Describe(spans)));
+                "it had ", SpanDescriptions.Children(children), "; ", SpanDescriptions.Captured(capture, spans)));
     }
 
     /// <summary>Asserts that <paramref name="capture"/> holds exactly <paramref name="expected"/> direct children
@@ -349,7 +378,7 @@ public static class SpanAssertions
         return children.Count == expected
             ? AssertionResult.Passed
             : AssertionResult.Failed(string.Concat(
-                "it had ", SpanDescriptions.Children(children), "; ", SpanTreeRenderer.Describe(spans)));
+                "it had ", SpanDescriptions.Children(children), "; ", SpanDescriptions.Captured(capture, spans)));
     }
 
     /// <summary>Renders the event names a span carries for a failure message: <c>no events</c> when

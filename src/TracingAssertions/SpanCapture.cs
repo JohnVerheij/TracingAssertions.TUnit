@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 
 namespace TracingAssertions;
 
@@ -30,23 +31,30 @@ namespace TracingAssertions;
 /// <para>
 /// The listener is process-wide: while the capture is active, it also collects the spans that other
 /// code, including tests running in parallel, emits on the listened sources. To keep such tests
-/// independent, serialize the tests that share a source, or start a root <see cref="Activity"/> in the
-/// test and query its children with <see cref="ChildrenOf"/>.
+/// independent, scope the capture to the test's trace with <see cref="InCurrentTrace"/>, serialize the
+/// tests that share a source, or start a root <see cref="Activity"/> in the test and query its children
+/// with <see cref="ChildrenOf"/>.
 /// </para>
 /// </remarks>
 public sealed class SpanCapture : IDisposable
 {
+    /// <summary>The operation name of the root activity <see cref="InCurrentTrace"/> starts when the test has no
+    /// current activity.</summary>
+    internal const string RootOperationName = "TracingAssertions.CurrentTrace";
+
     private readonly ActivityListener _listener;
     private readonly ConcurrentQueue<Activity> _captured = new();
+    private TraceScope? _scope;
+    private int _ignored;
 
     private SpanCapture(Func<ActivitySource, bool> shouldListenTo, ActivitySamplingResult sampling)
     {
         _listener = new ActivityListener
         {
             ShouldListenTo = shouldListenTo,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => sampling,
-            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => sampling,
-            ActivityStopped = activity => _captured.Enqueue(activity),
+            Sample = (ref ActivityCreationOptions<ActivityContext> options) => SampleInScope(ref options, sampling),
+            SampleUsingParentId = (ref ActivityCreationOptions<string> options) => SampleInScope(ref options, sampling),
+            ActivityStopped = OnStopped,
         };
         ActivitySource.AddActivityListener(_listener);
     }
@@ -121,13 +129,107 @@ public sealed class SpanCapture : IDisposable
         return new SpanCapture(source => set.Contains(source.Name), sampling);
     }
 
+    /// <summary>
+    /// Keeps only the spans of the current trace: the trace of <see cref="Activity.Current"/> when the call is made,
+    /// or, when there is none, of a root activity that this capture starts and stops when it is disposed. Spans of
+    /// other traces, such as those of a test running in parallel on the same source, are left out, also those that
+    /// stopped between the creation of the capture and this call, and the listener no longer samples them. Call it
+    /// right after <c>ForSource</c> or <c>ForSources</c>, before the work starts:
+    /// <c>using var capture = SpanCapture.ForSource("Shop.Orders").InCurrentTrace();</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Inside a TUnit test, <see cref="Activity.Current"/> is the test's own activity while TUnit's HTML report is on
+    /// (the default), so the capture keeps the spans of that test. With the report off and no other activity open,
+    /// the capture starts its own root, <c>TracingAssertions.CurrentTrace</c>, which becomes the parent of the spans
+    /// the test starts until the capture is disposed. Because the call is synchronous, that root stays current for
+    /// the code that calls it; a capture created inside an awaited <see langword="async"/> method, a constructor or
+    /// a hook does not hand its root to the test body, so create it in the test method.
+    /// </para>
+    /// <para>
+    /// A span is in the trace when the code that starts it runs in the test's execution context, or receives the
+    /// trace through propagation (a request from TUnit's <c>TestWebApplicationFactory</c> carries it). Not in the
+    /// trace: work started without the execution context, a host or service started before the capture (its
+    /// background spans), a consumer that starts a new root for a message, a request through a client that does not
+    /// propagate the trace, and a span with hierarchical ids, which carry no trace id. When spans were left out, a
+    /// failure of a capture-level assertion says how many. Dispose the capture in the flow that created it (a
+    /// <see langword="using"/> declaration): the root it started stays current only there.
+    /// </para>
+    /// </remarks>
+    /// <returns>This capture.</returns>
+    /// <exception cref="InvalidOperationException">The capture is already scoped to a trace, or the current activity
+    /// uses hierarchical ids, which carry no trace id.</exception>
+    public SpanCapture InCurrentTrace()
+    {
+        TraceScope scope;
+        if (Activity.Current is { } current)
+        {
+            if (current.IdFormat is not ActivityIdFormat.W3C)
+                throw new InvalidOperationException("The current activity uses hierarchical ids, which carry no trace id: InCurrentTrace needs a W3C activity, or none.");
+            scope = new TraceScope(current.TraceId);
+        }
+        else
+        {
+            scope = new TraceScope();
+        }
+
+        if (Interlocked.CompareExchange(ref _scope, scope, comparand: null) is null)
+            return this;
+
+        scope.Release();
+        throw new InvalidOperationException("The capture is already scoped to a trace.");
+    }
+
     /// <summary>The spans captured so far, in completion (activity-stopped) order. Each access
-    /// returns a snapshot.</summary>
-    public IReadOnlyList<Activity> Captured => _captured.ToArray();
+    /// returns a snapshot. A capture scoped with <see cref="InCurrentTrace"/> holds the spans of its trace
+    /// only.</summary>
+    public IReadOnlyList<Activity> Captured => [.. Spans()];
 
     /// <summary>The number of spans captured so far, read without copying the capture the way <see cref="Captured"/>
     /// does; the count assertions use it so that a large capture stays cheap to assert on.</summary>
-    internal int CapturedCount => _captured.Count;
+    internal int CapturedCount => Volatile.Read(ref _scope) is { } scope ? _captured.Count(scope.Holds) : _captured.Count;
+
+    /// <summary>The number of spans of the listened sources that a capture scoped with <see cref="InCurrentTrace"/> left
+    /// out because they were in another trace: those it declined to sample once scoped, created by another listener or
+    /// not, and those it had captured before the scope was set. 0 for a capture that is not scoped.</summary>
+    internal int IgnoredFromOtherTraces
+        => Volatile.Read(ref _ignored) + (Volatile.Read(ref _scope) is { } scope ? _captured.Count(span => !scope.Holds(span)) : 0);
+
+    /// <summary>Returns the captured spans, in completion order, without the spans of other traces once the capture is
+    /// scoped (those that stopped before the scope was set are still in the queue).</summary>
+    /// <returns>The spans.</returns>
+    private IEnumerable<Activity> Spans()
+        => Volatile.Read(ref _scope) is { } scope ? _captured.Where(scope.Holds) : _captured;
+
+    /// <summary>Keeps a stopped span, or counts it as left out when the capture is scoped to another
+    /// trace.</summary>
+    /// <param name="activity">The stopped span.</param>
+    private void OnStopped(Activity activity)
+    {
+        // A span of another trace that started after the scope was set was counted when the capture declined to
+        // sample it; another listener may still have created it.
+        if (Volatile.Read(ref _scope) is { } scope && !scope.Holds(activity))
+            return;
+
+        _captured.Enqueue(activity);
+    }
+
+    /// <summary>Returns the sampling result for a span about to start: the capture's, or, once the capture is scoped,
+    /// <see cref="ActivitySamplingResult.None"/> for a span of another trace, which it counts as left out. So the capture
+    /// does not make another test's spans recorded, and a span no listener creates still counts. The trace id is read
+    /// only once scoped: reading it gives a root span its id.</summary>
+    /// <typeparam name="T">The type of the parent: a context, or a parent id.</typeparam>
+    /// <param name="options">The creation options of the span.</param>
+    /// <param name="sampling">The sampling result of the capture.</param>
+    /// <returns>The sampling result.</returns>
+    private ActivitySamplingResult SampleInScope<T>(ref ActivityCreationOptions<T> options, ActivitySamplingResult sampling)
+    {
+        if (Volatile.Read(ref _scope) is not { } scope || options.TraceId == scope.TraceId)
+            return sampling;
+
+        Interlocked.Increment(ref _ignored);
+        return ActivitySamplingResult.None;
+    }
 
     /// <summary>Returns the first captured span whose <see cref="Activity.OperationName"/> equals
     /// <paramref name="operationName"/> (ordinal), or <see langword="null"/> if none matches.</summary>
@@ -138,7 +240,7 @@ public sealed class SpanCapture : IDisposable
     public Activity? FindByOperationName(string operationName)
     {
         ArgumentNullException.ThrowIfNull(operationName);
-        return FindIn(_captured, operationName);
+        return FindIn(Spans(), operationName);
     }
 
     /// <summary>Selects the first of <paramref name="spans"/> whose operation name equals
@@ -180,7 +282,7 @@ public sealed class SpanCapture : IDisposable
         ArgumentNullException.ThrowIfNull(operationName);
         ArgumentNullException.ThrowIfNull(tagKey);
         ArgumentNullException.ThrowIfNull(tagValue);
-        return FindIn(_captured, operationName, tagKey, tagValue);
+        return FindIn(Spans(), operationName, tagKey, tagValue);
     }
 
     /// <summary>Returns the captured spans that are direct children of <paramref name="parent"/>, found by the
@@ -196,7 +298,7 @@ public sealed class SpanCapture : IDisposable
     public IReadOnlyList<Activity> ChildrenOf(Activity parent)
     {
         ArgumentNullException.ThrowIfNull(parent);
-        return ChildrenIn(_captured, parent);
+        return ChildrenIn(Spans(), parent);
     }
 
     /// <summary>Selects the direct children of <paramref name="parent"/> among <paramref name="spans"/>, by the
@@ -224,6 +326,59 @@ public sealed class SpanCapture : IDisposable
             StringComparison.Ordinal);
     }
 
-    /// <inheritdoc/>
-    public void Dispose() => _listener.Dispose();
+    /// <summary>Detaches the listener, and stops the root activity that <see cref="InCurrentTrace"/> started, if
+    /// any.</summary>
+    public void Dispose()
+    {
+        _listener.Dispose();
+        Volatile.Read(ref _scope)?.Release();
+    }
+
+    /// <summary>The trace a capture is scoped to, and the root activity the capture started for it, if the test had no
+    /// current activity.</summary>
+    private sealed class TraceScope
+    {
+        /// <summary>Scopes to the trace of an activity that is already current, which its owner stops and
+        /// disposes.</summary>
+        /// <param name="traceId">The trace id of the current activity.</param>
+        internal TraceScope(ActivityTraceId traceId) => TraceId = traceId;
+
+        /// <summary>Starts a root activity, which becomes the current activity of the caller, and scopes to its
+        /// trace.</summary>
+        internal TraceScope()
+        {
+            Root = new Activity(RootOperationName);
+            Root.SetIdFormat(ActivityIdFormat.W3C);
+            Root.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            Root.Start();
+            TraceId = Root.TraceId;
+        }
+
+        /// <summary>Gets the trace id of the spans the capture keeps: the trace of the current activity, or of the
+        /// root.</summary>
+        internal ActivityTraceId TraceId { get; }
+
+        /// <summary>Gets the root activity the capture started, or <see langword="null"/> when the trace is the current
+        /// activity's.</summary>
+        internal Activity? Root { get; }
+
+        /// <summary>Stops the root, if the capture started one, and keeps the current activity as it was when another
+        /// activity is current: stopping makes the root's parent current.</summary>
+        internal void Release()
+        {
+            if (Root is null)
+                return;
+
+            var current = Activity.Current;
+            Root.Stop();
+            if (!ReferenceEquals(current, Root))
+                Activity.Current = current;
+        }
+
+        /// <summary>Returns whether <paramref name="span"/> is in the trace, which its trace id
+        /// tells.</summary>
+        /// <param name="span">The span.</param>
+        /// <returns><see langword="true"/> when its trace id is the scope's.</returns>
+        internal bool Holds(Activity span) => span.TraceId == TraceId;
+    }
 }

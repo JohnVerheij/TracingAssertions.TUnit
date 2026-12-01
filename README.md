@@ -200,12 +200,51 @@ Three rules for every tracing test:
 ## Parallel tests
 
 The `ActivityListener` behind a capture is process-wide: while the capture is active, it also collects
-the spans that other tests emit on the same source. Assertions scoped to the test's root
-(`ChildrenOf(root)`) are unaffected, and so are lookups by a tag value that only this test uses
-(`FindByOperationNameAndTag("order.place", "order.id", orderId)`). Assertions over the whole capture (`HasSpan`, `HasNoSpan`,
-`HasSpanCount`, `Captured`) and `FindByOperationName` can see another test's spans: serialize the tests
-that emit on the source with a keyed constraint such as `[NotInParallel("Shop.Orders")]`, on every test
-that runs the code, not only on the tests that capture. Tests with other keys still run in parallel.
+the spans that other tests emit on the same source. *(v0.5.0+)* Scope the capture to the test's trace with
+`InCurrentTrace()`, and it keeps this test's spans only:
+
+```csharp
+using var capture = SpanCapture.ForSource("Shop.Orders").InCurrentTrace();
+
+OrderService.Place(42);
+
+// Whole-capture assertions are safe in parallel: another test's orders are in another trace.
+await Assert.That(capture).HasSpanCount(1);
+await Assert.That(capture).HasNoSpan("order.refund");
+```
+
+- **The trace is the test's.** Inside a TUnit test, `Activity.Current` is the test's own activity while TUnit's
+  HTML report is on (the default), and every test has its own trace. `InCurrentTrace()` keeps the spans of that
+  trace. With no current activity (the report off, no other listener), the capture starts a root,
+  `TracingAssertions.CurrentTrace`, that the test's spans become children of until the capture is disposed.
+- **What is in the trace:** spans the code starts in the test's execution context: inline, after an `await`, in
+  `Task.Run`, `Parallel.ForEachAsync` or a timer started in the test, and the server spans of a request from
+  TUnit's `TestWebApplicationFactory`, which sends the trace along.
+- **What is not:** work queued without the execution context (`ThreadPool.UnsafeQueueUserWorkItem`, a thread
+  started under `ExecutionContext.SuppressFlow()`), the background spans of a host or service started before the
+  test, a consumer that starts a new root for a message, and a request through a client that does not send the
+  trace (Microsoft's `WebApplicationFactory` client).
+- **Create the capture in the test method,** before the work starts. The call is synchronous, so the root it may
+  start stays current for the test; a capture created inside an awaited `async` helper, a constructor or a hook
+  does not hand its root to the test body.
+- **Spans of other traces are not sampled** by a scoped capture, so it does not make another test's spans
+  recorded. When it left spans out, a capture-level failure and a `HasChildSpan` failure say how many, under the
+  tree:
+  `(3 span(s) of the listened sources were in other traces and left out, because this capture keeps only the trace it was scoped to)`.
+  The count includes the spans of tests running in parallel on the source, so it is a hint, not a proof: when the
+  span you expected is missing, run the test alone, and a count above 0 then means it went to another trace (a
+  request through a client that does not send the trace, say).
+- **Dispose the capture in the test method** (a `using` declaration): the root it may start stays current only
+  in the flow that created it.
+- **Do not use it to assert propagation:** a check that every span shares one trace cannot fail on a capture that
+  keeps one trace. Assert `SharesTraceWith(...)` on an unscoped capture for that.
+
+Without `InCurrentTrace()`, assertions scoped to the test's root (`ChildrenOf(root)`) are unaffected, and so are
+lookups by a tag value that only this test uses (`FindByOperationNameAndTag("order.place", "order.id", orderId)`).
+Assertions over the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`) and `FindByOperationName`
+can see another test's spans: scope the capture, or serialize the tests that emit on the source with a keyed
+constraint such as `[NotInParallel("Shop.Orders")]`, on every test that runs the code, not only on the tests that
+capture.
 
 ## Root spans and the test runner
 
@@ -339,6 +378,7 @@ Span assertions on `Assert.That(span)` where `span` is a `System.Diagnostics.Act
 | `HasTag(key)` | The span carries a tag `key` with a non-null value. |
 | `HasTagValue(key, value)` | The span's tag `key` matches `value` (compared by invariant `ToString`). |
 | `HasStatus(status)` | The span's `Status` equals the given `ActivityStatusCode`. |
+| `HasErrorStatus(description)` *(v0.5.0+)* | The span's `Status` is `Error` and its `StatusDescription` equals `description` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. .NET keeps a description only with `Error`. The failure names the status and description the span had. |
 | `HasKind(kind)` *(v0.2.0+)* | The span's `Kind` equals the given `ActivityKind` (for example `Server` for an inbound request, `Client` for an outbound call). |
 | `IsChildOf(parent)` | The span is a direct child of `parent` (same trace, `ParentSpanId` equals the parent's `SpanId`). With hierarchical activity IDs the `ParentId` is compared with the parent's `Id`; a hierarchical span is never the child of a W3C span. A span that has not started is nobody's child, also when `SetParentId` has filled in its parent ID. The failure names the span's actual parent. |
 | `IsRoot()` *(v0.2.0+)* | The span has no parent: its `ParentId` is `null` (with W3C IDs that is the same as a default `ParentSpanId`). A span that has not started is a root unless `SetParentId` gave it a parent. Inside a TUnit test, the code's spans usually have the test runner's activity as parent: see [Root spans and the test runner](#root-spans-and-the-test-runner). |
@@ -357,6 +397,8 @@ Capture-level assertions on `Assert.That(capture)` where `capture` is a `SpanCap
 | `HasSpanWithTag(operationName, tagKey, tagValue)` | The capture contains a span with that operation name and tag value; awaiting it returns the span (see [Finding a span](#finding-a-span)). |
 | `HasNoSpan(operationName)` *(v0.2.0+)* | The capture contains no span with that operation name. |
 | `HasSpanCount(int)` *(v0.2.0+)* | The capture collected exactly that many spans. |
+
+*(v0.5.0+)* `SpanCapture.ForSource(...).InCurrentTrace()` keeps only the spans of the test's trace, for every query and assertion; see [Parallel tests](#parallel-tests).
 
 The `SpanCapture` core also exposes query helpers for locating spans without an assertion:
 `FindByOperationName`, `FindByOperationNameAndTag`, and `ChildrenOf`, and `SpanTreeRenderer.Render` for the tree text. `ForSource` and `ForSources` have overloads (v0.2.0+) that take an `ActivitySamplingResult` to capture under a chosen sampling level (the second parameter of `ForSource`, the first of `ForSources`); see [Root spans and the test runner](#root-spans-and-the-test-runner) for when a lower level takes effect.
@@ -445,7 +487,8 @@ assertions plus capture-level `HasSpan`. Shipped in **0.2.0**: `HasKind`, `IsRoo
 `HasExceptionEvent`, `HasNoSpan`, `HasSpanCount`, and capture under a chosen sampling result.
 Shipped since: the span lookup that hands back the span (`HasSpanWithTag`), the child-span and duration
 assertions, the tree renderer with the tree in every capture-level failure, failure texts that state
-the expectation once, and relationships that work with hierarchical activity IDs.
+the expectation once, and relationships that work with hierarchical activity IDs. Shipped in **0.5.0**: a
+capture scoped to the test's trace (`InCurrentTrace`) and `HasErrorStatus(description)`.
 
 Deferred (no current demand): span links and baggage, multi-level child-chain matchers, and type-aware
 (non-`ToString`) tag matching.

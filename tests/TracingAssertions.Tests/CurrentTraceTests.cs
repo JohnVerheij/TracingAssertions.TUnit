@@ -1,0 +1,235 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace TracingAssertions.Tests;
+
+/// <summary>
+/// Tests for <see cref="SpanCapture.InCurrentTrace"/> (v0.5.0): the capture keeps the spans of the current trace and
+/// leaves the others out, also those that stopped before the call; every query reads the kept spans only; with no
+/// current activity the capture starts a root and stops it when disposed; once scoped, the capture does not sample
+/// the spans of other traces; and the rules (twice, hierarchical ids).
+/// </summary>
+/// <remarks>Each test adds a listener that creates every span of its source at <see cref="ActivitySamplingResult.PropagationData"/>,
+/// so a span of another trace exists, and stops, whatever other listener (TUnit's HTML report) runs.</remarks>
+[Category("Smoke")]
+[Timeout(10_000)]
+internal sealed class CurrentTraceTests
+{
+    /// <summary>Adds a listener that creates every span of <paramref name="source"/> at <paramref name="sampling"/>.</summary>
+    /// <param name="source">The source.</param>
+    /// <param name="sampling">The sampling result.</param>
+    /// <returns>The listener; dispose it to remove it.</returns>
+    private static ActivityListener Creating(ActivitySource source, ActivitySamplingResult sampling)
+    {
+        var listener = new ActivityListener
+        {
+            ShouldListenTo = candidate => ReferenceEquals(candidate, source),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => sampling,
+        };
+        ActivitySource.AddActivityListener(listener);
+        return listener;
+    }
+
+    /// <summary>Starts and stops a span in a new trace, as a test running in parallel would, and returns whether all
+    /// its data was requested.</summary>
+    /// <param name="source">The source.</param>
+    /// <param name="name">The operation name.</param>
+    /// <returns><see langword="true"/> when the span was recorded with all data.</returns>
+    private static bool InOtherTrace(ActivitySource source, string name)
+    {
+        using var none = new NoCurrentActivity();
+        using var span = source.StartActivity(name);
+        return span!.IsAllDataRequested;
+    }
+
+    [Test]
+    public async Task Scoped_KeepsTheSpansOfTheCurrentTrace_InEveryQuery(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var source = new ActivitySource("TracingAssertions.Tests.CurrentTrace.Keep");
+        using var creating = Creating(source, ActivitySamplingResult.PropagationData);
+        using var root = new Activity("test");
+        root.Start();
+        using var capture = SpanCapture.ForSource(source.Name).InCurrentTrace();
+
+        using (var mine = source.StartActivity("mine"))
+            mine!.SetTag("order.id", 7);
+        await Task.Run(() =>
+        {
+            using var later = source.StartActivity("mine.async");
+        }, ct);
+        InOtherTrace(source, "theirs");
+        using (new NoCurrentActivity())
+        {
+            using var theirs = source.StartActivity("mine");
+            theirs!.SetTag("order.id", 7);
+        }
+
+        await Assert.That(capture.Captured.Select(static span => span.OperationName)).IsEquivalentTo(["mine", "mine.async"]);
+        await Assert.That(capture.FindByOperationName("theirs")).IsNull();
+        await Assert.That(capture.FindByOperationNameAndTag("mine", "order.id", 7)!.TraceId).IsEqualTo(root.TraceId);
+        await Assert.That(capture.ChildrenOf(root).Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task ASpanOfAnotherTrace_ThatStoppedBeforeTheCall_IsLeftOut(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var source = new ActivitySource("TracingAssertions.Tests.CurrentTrace.Before");
+        using var creating = Creating(source, ActivitySamplingResult.PropagationData);
+        using var root = new Activity("test");
+        root.Start();
+        using var capture = SpanCapture.ForSource(source.Name);
+        InOtherTrace(source, "theirs");
+        using (source.StartActivity("mine.early"))
+        {
+            // In the current trace before the call: kept.
+        }
+
+        _ = capture.InCurrentTrace();
+
+        await Assert.That(capture.Captured.Select(static span => span.OperationName)).IsEquivalentTo(["mine.early"]);
+        await Assert.That(capture.FindByOperationName("theirs")).IsNull();
+    }
+
+    [Test]
+    public async Task WithoutACurrentActivity_TheCaptureStartsARoot_AndStopsIt(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var source = new ActivitySource("TracingAssertions.Tests.CurrentTrace.Root");
+        using var creating = Creating(source, ActivitySamplingResult.PropagationData);
+        using var none = new NoCurrentActivity();
+        Activity root;
+        using (var capture = SpanCapture.ForSource(source.Name).InCurrentTrace())
+        {
+            root = Activity.Current!;
+            using (source.StartActivity("mine"))
+            {
+                // A child of the root the capture started.
+            }
+
+            await Assert.That(root.OperationName).IsEqualTo("TracingAssertions.CurrentTrace");
+            await Assert.That(root.IdFormat).IsEqualTo(ActivityIdFormat.W3C);
+            await Assert.That(capture.ChildrenOf(root).Count).IsEqualTo(1);
+        }
+
+        await Assert.That(root.IsStopped).IsTrue();
+        await Assert.That(Activity.Current).IsNull();
+    }
+
+    [Test]
+    public async Task Scoped_DoesNotSampleTheSpansOfOtherTraces(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var source = new ActivitySource("TracingAssertions.Tests.CurrentTrace.Sampling");
+        using var creating = Creating(source, ActivitySamplingResult.PropagationData);
+        using var root = new Activity("test");
+        root.Start();
+        bool otherWhileScoped;
+        bool mineWhileScoped;
+        bool otherByIdWhileScoped;
+        bool mineByIdWhileScoped;
+        using (SpanCapture.ForSource(source.Name).InCurrentTrace())
+        {
+            otherWhileScoped = InOtherTrace(source, "theirs");
+            using var mine = source.StartActivity("mine");
+            mineWhileScoped = mine!.IsAllDataRequested;
+
+            // A parent given as a W3C id string takes the other sampling path.
+            using (new NoCurrentActivity())
+            {
+                using var otherById = source.StartActivity(
+                    "theirs.by-id", ActivityKind.Server, $"00-{ActivityTraceId.CreateRandom()}-{ActivitySpanId.CreateRandom()}-01");
+                otherByIdWhileScoped = otherById!.IsAllDataRequested;
+                using var mineById = source.StartActivity("mine.by-id", ActivityKind.Server, $"00-{root.TraceId}-{root.SpanId}-01");
+                mineByIdWhileScoped = mineById!.IsAllDataRequested;
+            }
+        }
+
+        bool otherUnscoped;
+        using (SpanCapture.ForSource(source.Name))
+            otherUnscoped = InOtherTrace(source, "theirs");
+
+        await Assert.That(otherWhileScoped).IsFalse();
+        await Assert.That(mineWhileScoped).IsTrue();
+        await Assert.That(otherByIdWhileScoped).IsFalse();
+        await Assert.That(mineByIdWhileScoped).IsTrue();
+        await Assert.That(otherUnscoped).IsTrue();
+    }
+
+    [Test]
+    public async Task Dispose_WhileAnotherActivityIsCurrent_KeepsItCurrent(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var none = new NoCurrentActivity();
+        using var capture = SpanCapture.ForSource("TracingAssertions.Tests.CurrentTrace.Dispose").InCurrentTrace();
+        var root = Activity.Current!;
+        using var outer = new Activity("outer");
+        outer.Start();
+
+        capture.Dispose();
+
+        await Assert.That(root.IsStopped).IsTrue();
+        await Assert.That(Activity.Current).IsSameReferenceAs(outer);
+    }
+
+    [Test]
+    public async Task InCurrentTrace_CalledAtOnceFromTwoThreads_ScopesOnce(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var root = new Activity("test");
+        root.Start();
+        var failures = 0;
+        for (var i = 0; i < 200; i++)
+        {
+            using var capture = SpanCapture.ForSource("TracingAssertions.Tests.CurrentTrace.Race");
+            using var start = new Barrier(2);
+            void Scope()
+            {
+                start.SignalAndWait(ct);
+                try
+                {
+                    _ = capture.InCurrentTrace();
+                }
+                catch (InvalidOperationException)
+                {
+                    Interlocked.Increment(ref failures);
+                }
+            }
+
+            var first = new Thread(Scope);
+            var second = new Thread(Scope);
+            first.Start();
+            second.Start();
+            first.Join();
+            second.Join();
+        }
+
+        await Assert.That(failures).IsEqualTo(200);
+    }
+
+    [Test]
+    public async Task InCurrentTrace_Twice_OrOnHierarchicalIds_Throws(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var source = new ActivitySource("TracingAssertions.Tests.CurrentTrace.Rules");
+        using var root = new Activity("test");
+        root.Start();
+        using var scoped = SpanCapture.ForSource(source.Name).InCurrentTrace();
+
+        await Assert.That(() => scoped.InCurrentTrace()).Throws<InvalidOperationException>()
+            .WithMessageContaining("already scoped", StringComparison.Ordinal);
+
+        using var none = new NoCurrentActivity();
+        using var hierarchical = new Activity("hierarchical");
+        hierarchical.SetIdFormat(ActivityIdFormat.Hierarchical);
+        hierarchical.Start();
+        using var capture = SpanCapture.ForSource(source.Name);
+
+        await Assert.That(() => capture.InCurrentTrace()).Throws<InvalidOperationException>()
+            .WithMessageContaining("hierarchical ids", StringComparison.Ordinal);
+    }
+}

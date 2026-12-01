@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01: a capture scoped to the test's trace, HasErrorStatus
+
+### Added
+
+- **`SpanCapture.InCurrentTrace()`** keeps only the spans of the current trace: the trace of `Activity.Current` when it is called (inside a TUnit test, the test's own trace while TUnit's HTML report is on), or of a root activity that the capture starts when there is none and stops when it is disposed. Spans of other traces, such as those of a test running in parallel on the same source, are left out of `Captured`, the queries and every assertion, also those that stopped before the call, and the capture no longer samples them. Whole-capture assertions (`HasSpan`, `HasNoSpan`, `HasSpanCount`) become safe in parallel without `[NotInParallel]`. Call it right after `ForSource` or `ForSources`, in the test method, before the work starts. It throws `InvalidOperationException` when called twice, or when the current activity uses hierarchical ids, which carry no trace id.
+- **`HasErrorStatus(description)`** on a span asserts the status `Error` with that `StatusDescription` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. The failure names the status and the description the span had. It is not an overload of `HasStatus`, because a string second argument would bind to the caller-expression parameter of `HasStatus(status)`.
+
+### Changed
+
+- **A capture-level failure, and a `HasChildSpan` failure, on a capture scoped with `InCurrentTrace()`** says, under the tree, how many spans of other traces it left out, also those that no listener created. With tests running in parallel on the source the count includes their spans; run alone, a count above 0 shows that the expected span went to another trace (a request through a client that does not send the trace, say).
+- **README: Parallel tests** now leads with `InCurrentTrace()`: what is in the test's trace and what is not.
+
 ## [0.4.0] - 2026-11-17: a reason after HasSpanWithTag and HasChildSpan keeps the span
 
 ### Changed
@@ -149,7 +161,8 @@ but real surface. The fuller span-query surface and the broader fluent assertion
   `[GenerateAssertion]` source generator, usable as `await Assert.That(span).HasOperationName("...")`.
 - Both packages are AOT-compatible and trimmable, with no runtime reflection in the assertion path.
 
-[unreleased]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.4.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.2.0...v0.2.1
