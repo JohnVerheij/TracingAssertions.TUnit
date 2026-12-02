@@ -24,8 +24,11 @@ internal static class SpanDescriptions
     /// <param name="expected">The expected number of spans.</param>
     /// <param name="count">The number of spans the capture holds, read without copying it.</param>
     /// <param name="snapshot">Takes a snapshot of the captured spans.</param>
+    /// <param name="describe">Describes the snapshot for the failure, or <see langword="null"/> for the tree of the
+    /// spans alone.</param>
     /// <returns>A passing result, or a failing one that names the count of the snapshot and lists its spans.</returns>
-    internal static AssertionResult CountResult(int expected, int count, Func<IReadOnlyList<Activity>> snapshot)
+    internal static AssertionResult CountResult(
+        int expected, int count, Func<IReadOnlyList<Activity>> snapshot, Func<IReadOnlyList<Activity>, string>? describe = null)
     {
         if (count == expected)
         {
@@ -33,10 +36,29 @@ internal static class SpanDescriptions
         }
 
         var spans = snapshot();
+        describe ??= static snapshotSpans => SpanTreeRenderer.Describe(snapshotSpans);
         return spans.Count == expected
             ? AssertionResult.Passed
             : AssertionResult.Failed(string.Concat(
-                "it contained ", spans.Count.ToString(CultureInfo.InvariantCulture), "; ", SpanTreeRenderer.Describe(spans)));
+                "it contained ", spans.Count.ToString(CultureInfo.InvariantCulture), "; ", describe(spans)));
+    }
+
+    /// <summary>Describes a snapshot of a capture for a failure: the spans as a tree, and, for a capture scoped with
+    /// <see cref="SpanCapture.InCurrentTrace"/> that left spans of other traces out, how many, so a span that went to
+    /// another trace (a request through a client that does not propagate it, say) is a visible cause.</summary>
+    /// <param name="capture">The capture.</param>
+    /// <param name="spans">The snapshot of its spans the failure describes.</param>
+    /// <param name="options">The tree options, or <see langword="null"/>.</param>
+    /// <returns>The description.</returns>
+    internal static string Captured(SpanCapture capture, IReadOnlyList<Activity> spans, SpanTreeOptions? options = null)
+    {
+        var tree = SpanTreeRenderer.Describe(spans, options);
+        var ignored = capture.IgnoredFromOtherTraces;
+        return ignored is 0
+            ? tree
+            : string.Concat(
+                tree, "\n(", ignored.ToString(CultureInfo.InvariantCulture),
+                " span(s) of the listened sources were in other traces and left out, because this capture keeps only the trace it was scoped to)");
     }
 
     /// <summary>Quotes a name or value in single quotes, the form every span failure text uses for names and

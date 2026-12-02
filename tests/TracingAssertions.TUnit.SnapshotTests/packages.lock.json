@@ -165,7 +165,7 @@
         "dependencies": {
           "TUnit.Assertions": "[1.90.2, )",
           "TUnit.Core": "[1.90.2, )",
-          "TracingAssertions": "[0.4.0, )"
+          "TracingAssertions": "[0.5.0, )"
         }
       },
       "TUnit.Assertions": {
@@ -345,7 +345,7 @@
         "dependencies": {
           "TUnit.Assertions": "[1.90.2, )",
           "TUnit.Core": "[1.90.2, )",
-          "TracingAssertions": "[0.4.0, )"
+          "TracingAssertions": "[0.5.0, )"
         }
       },
       "TUnit.Assertions": {

@@ -30,6 +30,12 @@ namespace TUnit.Assertions.Extensions
         protected override System.Threading.Tasks.Task<TUnit.Assertions.Core.AssertionResult> CheckAsync(TUnit.Assertions.Core.EvaluationMetadata<System.Diagnostics.Activity> metadata) { }
         protected override string GetExpectation() { }
     }
+    public sealed class Activity_HasErrorStatus_String_Assertion : TUnit.Assertions.Core.Assertion<System.Diagnostics.Activity>
+    {
+        public Activity_HasErrorStatus_String_Assertion(TUnit.Assertions.Core.AssertionContext<System.Diagnostics.Activity> context, string description) { }
+        protected override System.Threading.Tasks.Task<TUnit.Assertions.Core.AssertionResult> CheckAsync(TUnit.Assertions.Core.EvaluationMetadata<System.Diagnostics.Activity> metadata) { }
+        protected override string GetExpectation() { }
+    }
     public sealed class Activity_HasEvent_String_Assertion : TUnit.Assertions.Core.Assertion<System.Diagnostics.Activity>
     {
         public Activity_HasEvent_String_Assertion(TUnit.Assertions.Core.AssertionContext<System.Diagnostics.Activity> context, string name) { }
@@ -103,6 +109,9 @@ namespace TUnit.Assertions.Extensions
             where TActual : System.Diagnostics.Activity { }
         [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2091", Justification="Generic type parameter is only used for property access, not instantiation")]
         public static TUnit.Assertions.Extensions.Activity_HasDurationLessThan_TimeSpan_Assertion HasDurationLessThan<TActual>(this TUnit.Assertions.Core.IAssertionSource<TActual> source, System.TimeSpan max, [System.Runtime.CompilerServices.CallerArgumentExpression("max")] string? maxExpression = null)
+            where TActual : System.Diagnostics.Activity { }
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2091", Justification="Generic type parameter is only used for property access, not instantiation")]
+        public static TUnit.Assertions.Extensions.Activity_HasErrorStatus_String_Assertion HasErrorStatus<TActual>(this TUnit.Assertions.Core.IAssertionSource<TActual> source, string description, [System.Runtime.CompilerServices.CallerArgumentExpression("description")] string? descriptionExpression = null)
             where TActual : System.Diagnostics.Activity { }
         [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2091", Justification="Generic type parameter is only used for property access, not instantiation")]
         public static TUnit.Assertions.Extensions.Activity_HasEvent_String_Assertion HasEvent<TActual>(this TUnit.Assertions.Core.IAssertionSource<TActual> source, string name, [System.Runtime.CompilerServices.CallerArgumentExpression("name")] string? nameExpression = null)
@@ -181,6 +190,8 @@ namespace TracingAssertions.TUnit
         public static TUnit.Assertions.Core.AssertionResult HasDurationAtLeast(this System.Diagnostics.Activity span, System.TimeSpan min) { }
         [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have a duration less than {max}")]
         public static TUnit.Assertions.Core.AssertionResult HasDurationLessThan(this System.Diagnostics.Activity span, System.TimeSpan max) { }
+        [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have status Error with the expected description")]
+        public static TUnit.Assertions.Core.AssertionResult HasErrorStatus(this System.Diagnostics.Activity span, string description) { }
         [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have an event named \'{name}\'")]
         public static TUnit.Assertions.Core.AssertionResult HasEvent(this System.Diagnostics.Activity span, string name) { }
         [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have an exception event")]

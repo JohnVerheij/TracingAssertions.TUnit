@@ -92,4 +92,22 @@ internal sealed class SmokeTest
         // parallel, so the tree is only checked for containing the child line.
         await Assert.That(SpanTreeRenderer.Render(capture)).Contains("  order.persist [Client, Unset]");
     }
+
+    [Test]
+    public async Task ScopedCaptureAndErrorStatusWorkFromThePackedPackage(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var capture = SpanCapture.ForSource(OrderService.SourceName).InCurrentTrace();
+
+        OrderService.Place(orderId: 11);
+        using var failed = new Activity("smoke.failed");
+        failed.Start();
+        failed.SetStatus(ActivityStatusCode.Error, "Card declined");
+        failed.Stop();
+
+        // The other smoke tests place orders on the same source in parallel, each in its own trace.
+        await Assert.That(capture).HasSpanCount(2);
+        await Assert.That(capture).HasSpanWithTag("order.place", "order.id", 11);
+        await Assert.That(failed).HasErrorStatus("Card declined");
+    }
 }
