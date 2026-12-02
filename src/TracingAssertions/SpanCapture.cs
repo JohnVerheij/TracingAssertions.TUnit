@@ -97,9 +97,10 @@ public sealed class SpanCapture : IDisposable
     /// higher one; a co-existing recording listener (for example an OpenTelemetry SDK pipeline) still
     /// raises the activity to fully recorded. <see cref="ActivitySamplingResult.None"/> creates no
     /// activity, so nothing is captured unless another listener samples it. With TUnit's HTML report on,
-    /// a result below <see cref="ActivitySamplingResult.PropagationData"/> is raised to it; higher
-    /// results apply to spans outside the test's trace (the report records spans in a known test trace
-    /// anyway).</remarks>
+    /// a result below <see cref="ActivitySamplingResult.PropagationData"/> is raised to it, and a higher
+    /// result applies only to spans outside the test's trace, because the report records the spans of a known
+    /// test trace anyway. So a capture scoped with <see cref="InCurrentTrace"/> to the test's trace gets its spans
+    /// fully recorded whatever the result.</remarks>
     /// <param name="sourceName">The activity-source name to listen to.</param>
     /// <param name="sampling">The sampling result the listener returns for every activity of the source (once scoped with
     /// <see cref="InCurrentTrace"/>, for every activity of its trace; the others get <see cref="ActivitySamplingResult.None"/>).
@@ -170,21 +171,30 @@ public sealed class SpanCapture : IDisposable
     /// trace: work started without the execution context, a host or service started before the capture (its
     /// background spans), a consumer that starts a new root for a message, a request through a client that does not
     /// propagate the trace, and a span with hierarchical ids, which carry no trace id. When spans were left out, a
-    /// failure of a capture-level assertion says how many. Dispose the capture in the flow that created it (a
+    /// failure of a capture-level assertion, or of <c>HasChildSpan</c> or <c>HasChildSpanCount</c>, says how many,
+    /// which hints at, but does not prove, a span that went to another trace: other work on the source, such as a
+    /// host's background spans, counts too. Dispose the capture in the flow that created it (a
     /// <see langword="using"/> declaration): the root it started stays current only there. Stop the spans the test
     /// starts before the capture is disposed: a span still running when the root stops makes that stopped root current
     /// again when it stops itself. A negative or zero-count assertion on a scoped capture covers the trace only: a span
     /// the code starts outside it (work queued without the execution context, a request through a client that does not
     /// send the trace) is not in the capture, so pair such an assertion with a positive one on the same flow.
     /// </para>
+    /// <para>
+    /// When a listener throws when told of the start of the root the call starts, the call stops the root, leaves no
+    /// activity current and disposes the capture, so a chained call leaks no listener, and lets the listener's
+    /// exception through, whatever its type. When a listener throws when told of the stop as well, the call throws an
+    /// <see cref="AggregateException"/> with both.
+    /// </para>
     /// </remarks>
     /// <returns>This capture.</returns>
     /// <exception cref="InvalidOperationException">The capture is already scoped to a trace (of two calls at the same
-    /// time, one scopes it and the other throws), or the current activity uses hierarchical ids, which carry no trace id.
-    /// In the second case the capture is disposed before the exception: chained after <c>ForSource</c>, it is not yet held
-    /// by the caller, and its listener would sample the source for the rest of the process.</exception>
+    /// time, one scopes it and the other throws, and the capture stays in use), or, on a capture not yet scoped, the
+    /// current activity uses hierarchical ids, which carry no trace id. In the second case the capture is disposed before
+    /// the exception: chained after <c>ForSource</c>, it is not yet held by the caller, and its listener would sample the
+    /// source for the rest of the process.</exception>
     /// <exception cref="ObjectDisposedException">The capture is disposed, also by a call on hierarchical ids at the same
-    /// time.</exception>
+    /// time, or by a listener told of the start of the root the call starts (the call stops the root first).</exception>
     public SpanCapture InCurrentTrace()
     {
         lock (_gate)
@@ -200,7 +210,18 @@ public sealed class SpanCapture : IDisposable
                 throw new InvalidOperationException("The current activity uses hierarchical ids, which carry no trace id: InCurrentTrace needs a W3C activity, or none.");
             }
 
-            var scope = current is null ? new TraceScope() : new TraceScope(current.TraceId);
+            TraceScope scope;
+            try
+            {
+                scope = current is null ? new TraceScope() : new TraceScope(current.TraceId);
+            }
+            catch
+            {
+                // A listener threw when told of the root's start, which stopped the root again: dispose the capture,
+                // which a chained call does not hand to the caller.
+                DisposeUnderGate();
+                throw;
+            }
 
             // A listener told of the root's start can dispose the capture on this thread.
             if (_disposed)
@@ -215,7 +236,14 @@ public sealed class SpanCapture : IDisposable
     /// <summary>The spans captured so far, in completion (activity-stopped) order. Each access
     /// returns a snapshot. A capture scoped with <see cref="InCurrentTrace"/> holds the spans of its trace
     /// only.</summary>
-    public IReadOnlyList<Activity> Captured => [.. Spans()];
+    public IReadOnlyList<Activity> Captured
+    {
+        get
+        {
+            var spans = _captured.ToArray();
+            return Volatile.Read(ref _scope) is { } scope ? Array.FindAll(spans, scope.Holds) : spans;
+        }
+    }
 
     /// <summary>The number of spans captured so far, read without copying the capture the way <see cref="Captured"/>
     /// does; the count assertions use it so that a large capture stays cheap to assert on.</summary>
@@ -393,8 +421,34 @@ public sealed class SpanCapture : IDisposable
         {
             Root = new Activity(RootOperationName);
             Root.SetIdFormat(ActivityIdFormat.W3C);
-            Root.Start();
+            try
+            {
+                Root.Start();
+            }
+            catch (Exception started)
+            {
+                // The root became current before the listeners were told of its start.
+                ReleaseAfterFailedStart(started);
+                throw;
+            }
+
             TraceId = Root.TraceId;
+        }
+
+        /// <summary>Stops the root after a listener threw when told of its start. When a listener throws when told of the
+        /// stop as well, throws both exceptions together, so the cause is not lost.</summary>
+        /// <param name="started">The exception of the start.</param>
+        /// <exception cref="AggregateException">A listener threw when told of the stop.</exception>
+        private void ReleaseAfterFailedStart(Exception started)
+        {
+            try
+            {
+                Release();
+            }
+            catch (Exception stopped)
+            {
+                throw new AggregateException(started, stopped);
+            }
         }
 
         /// <summary>Gets the trace id of the spans the capture keeps: the trace of the current activity, or of the
@@ -405,17 +459,23 @@ public sealed class SpanCapture : IDisposable
         /// activity's.</summary>
         internal Activity? Root { get; }
 
-        /// <summary>Stops the root, if the capture started one, and keeps the current activity as it was when another
-        /// activity is current: stopping makes the root's parent current.</summary>
+        /// <summary>Stops the root, if the capture started one. When the root is current, no activity is current
+        /// afterwards, as before the root started; another current activity stays current. Both hold also when a
+        /// listener throws when told of the stop.</summary>
         internal void Release()
         {
             if (Root is null)
                 return;
 
             var current = Activity.Current;
-            Root.Stop();
-            if (!ReferenceEquals(current, Root))
-                Activity.Current = current;
+            try
+            {
+                Root.Stop();
+            }
+            finally
+            {
+                Activity.Current = ReferenceEquals(current, Root) ? null : current;
+            }
         }
 
         /// <summary>Returns whether <paramref name="span"/> is in the trace, which its trace id

@@ -62,16 +62,17 @@ internal sealed class CurrentTraceRealUseTests
     public async Task WorkQueuedWithoutTheExecutionContext_IsNotInTheTrace(CancellationToken ct)
     {
         using var capture = SpanCapture.ForSource(OrderService.SourceName).InCurrentTrace();
-        using var done = new SemaphoreSlim(0);
+        // Nothing to dispose: a work item that outlives a timed-out wait completes it without throwing.
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         ThreadPool.UnsafeQueueUserWorkItem(
             _ =>
             {
                 OrderService.Audit();
-                done.Release();
+                done.TrySetResult();
             },
             state: null);
-        await done.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await OrderService.PlaceAsync(60, fail: false);
 
         await Assert.That(capture).HasNoSpan("order.audit");

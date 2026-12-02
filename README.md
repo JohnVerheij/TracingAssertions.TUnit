@@ -193,10 +193,10 @@ Three rules for every tracing test:
   `null` and the span is not created; the capture only collects spans that stop while it is attached.
 - **Assert after the spans stopped.** The capture collects a span when it stops; a span that is still
   open is not in `Captured` yet.
-- **Start the test's own root.** `new Activity(...)` needs no listener, and while it is
-  `Activity.Current`, the spans the code starts become its children. `ChildrenOf(root)` then returns
-  this test's spans only, whatever runs in parallel and whatever activity the test runner has open
-  (the next two sections).
+- **Keep to this test's spans.** Scope the capture with `InCurrentTrace()` *(v0.5.0+)*, or start the
+  test's own root: `new Activity(...)` needs no listener, and while it is `Activity.Current`, the spans
+  the code starts become its children. `ChildrenOf(root)` then returns this test's spans only, whatever
+  runs in parallel and whatever activity the test runner has open (the next two sections).
 
 ## Parallel tests
 
@@ -230,8 +230,9 @@ await Assert.That(capture).HasNoSpan("order.refund");
 - **A negative or zero-count assertion covers the trace only:** `HasNoSpan` and `HasSpanCount(0)` pass when the
   span went to another trace (work queued without the execution context, a client that does not send the trace),
   and a failure note is written only on a failure. Pair them with a positive assertion on the same flow, such as
-  `HasSpan("order.place")`. Each test needs its own trace: an activity started in a class or assembly hook and kept
-  current puts the tests that share it in one trace.
+  `HasSpan("order.place")`. Each test needs its own trace. With the report on, TUnit starts one for every test;
+  with the report off, an activity started in a class or assembly hook and kept current puts the tests that share
+  it in one trace.
 - **Create the capture in the test method,** before the work starts. The call is synchronous, so the root it may
   start stays current for the test; a capture created inside an awaited `async` helper, a constructor or a hook
   does not hand its root to the test body.
@@ -239,9 +240,10 @@ await Assert.That(capture).HasNoSpan("order.refund");
   recorded; a span that starts between `ForSource` and the call is, so chain the call. When it left spans out, a capture-level failure and a `HasChildSpan` or `HasChildSpanCount` failure say
   how many, after the tree (or after the line that says no spans were captured):
   `(3 span(s) of the listened sources were in other traces and left out, because this capture keeps only the trace it was scoped to)`.
-  The count includes the spans of tests running in parallel on the source, so it is a hint, not a proof: when the
-  span you expected is missing, run the test alone, and a count above 0 then means it went to another trace (a
-  request through a client that does not send the trace, say).
+  The count includes the spans of tests running in parallel on the source and of other work on it, such as a
+  host's background spans, so it is a hint, not a proof: when the span you expected is missing, run the test alone,
+  and a count above 0 then suggests that it went to another trace (a request through a client that does not send
+  the trace, say).
 - **Dispose the capture in the test method** (a `using` declaration): the root it may start stays current only
   in the flow that created it. Stop the spans the test starts before the capture is disposed: a span still running
   when the root stops makes the stopped root current again when it stops itself.
@@ -276,11 +278,13 @@ records TUnit's own activity sources, such as an OpenTelemetry tracer provider i
 - **Sampling:** a lower result passed to `ForSource(name, ActivitySamplingResult)` takes effect only
   when no other listener records the span, because an activity's sampling is the maximum across all
   listeners. The HTML report listens to every source and records every span in a test's trace. With the
-  report on, a result above `PropagationData` (for example `AllData`) applies to spans outside the
-  test's trace (`Activity.Current` cleared); `None` and `PropagationData` are raised to
-  `PropagationData`, so the span is still created and captured. With the report off and no other
-  listener, the chosen result applies everywhere, except that a capture scoped with `InCurrentTrace()` returns
-  `None` for a span of another trace, so `StartActivity` returns `null` for it. `ActivitySamplingResult.None` creates no activity, so
+  report on, on a capture that is not scoped, a result above `PropagationData` (for example `AllData`)
+  applies to spans outside the test's trace (`Activity.Current` cleared); `None` and `PropagationData`
+  are raised to `PropagationData`, so the span is still created and captured. A capture scoped with
+  `InCurrentTrace()` to the test's trace keeps only spans that the report records, so with the report on
+  they are fully recorded whatever the result. With the report off and no other listener, the chosen
+  result applies everywhere, except that a scoped capture returns `None` for a span of another trace, so
+  `StartActivity` returns `null` for it. `ActivitySamplingResult.None` creates no activity, so
   nothing is captured unless another listener samples it.
 
 ## Finding a span
@@ -479,7 +483,7 @@ Capture is a BCL `ActivityListener` over an `ActivitySource`, not an OpenTelemet
 
 ### Why per-test capture, disposed via `using`
 
-`SpanCapture` is a `using`-scoped handle that attaches its listener on creation and detaches on `Dispose`, with a fresh collection per instance. A test sees only the spans that stopped while its capture was active, with no process-wide singleton carrying spans over from earlier tests, and the listener lives exactly as long as the test that needs it. Tests that run at the same time on the same source still see each other's spans; see [Parallel tests](#parallel-tests).
+`SpanCapture` is a `using`-scoped handle that attaches its listener on creation and detaches on `Dispose`, with a fresh collection per instance. A test sees only the spans that stopped while its capture was active, with no process-wide singleton carrying spans over from earlier tests, and the listener lives exactly as long as the test that needs it. Tests that run at the same time on the same source still see each other's spans, unless the capture is scoped with `InCurrentTrace()`; see [Parallel tests](#parallel-tests).
 
 ## Stability intent (pre-1.0)
 

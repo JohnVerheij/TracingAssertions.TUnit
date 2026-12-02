@@ -38,6 +38,8 @@ internal sealed class CurrentTraceAndStatusTests
         using var bare = WithStatus(ActivityStatusCode.Error, description: null);
         using var ok = WithStatus(ActivityStatusCode.Ok, "ignored by .NET for Ok");
         using var multiline = WithStatus(ActivityStatusCode.Error, "Card\ndeclined");
+        using var empty = WithStatus(ActivityStatusCode.Error, string.Empty);
+        using var unset = WithStatus(ActivityStatusCode.Unset, description: null);
 
         await Assert.That(failed).HasErrorStatus("Pipeline failed");
         await Assert.That(await FailureText.OfAsync(async () => await Assert.That(failed).HasErrorStatus("Card declined")))
@@ -48,12 +50,20 @@ internal sealed class CurrentTraceAndStatusTests
             .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Ok without a description (expected 'Pipeline failed')");
         await Assert.That(await FailureText.OfAsync(async () => await Assert.That(multiline).HasErrorStatus("Card\\ndeclined")))
             .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Error with description 'Card\\ndeclined' (expected 'Card\\\\ndeclined')");
+        // An empty description is a description: it matches only an empty expected one, and is quoted.
+        await Assert.That(empty).HasErrorStatus(string.Empty);
+        await Assert.That(await FailureText.OfAsync(async () => await Assert.That(empty).HasErrorStatus("Pipeline failed")))
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Error with description '' (expected 'Pipeline failed')");
+        await Assert.That(await FailureText.OfAsync(async () => await Assert.That(bare).HasErrorStatus(string.Empty)))
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Error without a description (expected '')");
+        await Assert.That(await FailureText.OfAsync(async () => await Assert.That(unset).HasErrorStatus("Pipeline failed")))
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Unset without a description (expected 'Pipeline failed')");
         await Assert.That(() => SpanAssertions.HasErrorStatus(null!, "x")).Throws<ArgumentNullException>();
         await Assert.That(() => SpanAssertions.HasErrorStatus(failed, null!)).Throws<ArgumentNullException>();
     }
 
     [Test]
-    public async Task ScopedCapture_CountsASpanOfAnotherTrace_ThatNoListenerCreated(CancellationToken cancellationToken)
+    public async Task ScopedCapture_CountsASpanOfAnotherTrace_ThatItDeclinedToSample(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var source = new ActivitySource("TracingAssertions.TUnit.Tests.CurrentTrace.Uncreated");
@@ -62,7 +72,8 @@ internal sealed class CurrentTraceAndStatusTests
         using var capture = SpanCapture.ForSource(source.Name).InCurrentTrace();
         using (new NoCurrentActivity())
         {
-            // The scoped capture declines it, and with TUnit's report off no listener creates it.
+            // The scoped capture declines it and counts it then: with TUnit's report on, the report creates it at
+            // PropagationData, and with the report off no listener creates it. The count is the same either way.
             using var theirs = source.StartActivity("theirs");
         }
 
