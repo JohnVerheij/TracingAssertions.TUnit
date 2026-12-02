@@ -211,7 +211,7 @@ OrderService.Place(42);
 
 // Whole-capture assertions are safe in parallel when each test has its own trace: another test's orders are in
 // another trace. A negative check covers this trace only, so pair it with a positive one on the same flow.
-await Assert.That(capture).HasSpanCount(1);
+await Assert.That(capture).HasSpanCount(2); // order.place and its child order.persist
 await Assert.That(capture).HasNoSpan("order.refund");
 ```
 
