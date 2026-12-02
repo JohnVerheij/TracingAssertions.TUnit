@@ -190,7 +190,7 @@ namespace TracingAssertions.TUnit
         public static TUnit.Assertions.Core.AssertionResult HasDurationAtLeast(this System.Diagnostics.Activity span, System.TimeSpan min) { }
         [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have a duration less than {max}")]
         public static TUnit.Assertions.Core.AssertionResult HasDurationLessThan(this System.Diagnostics.Activity span, System.TimeSpan max) { }
-        [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have status Error with description \'{description}\'")]
+        [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have status Error with the expected description")]
         public static TUnit.Assertions.Core.AssertionResult HasErrorStatus(this System.Diagnostics.Activity span, string description) { }
         [TUnit.Assertions.Attributes.GenerateAssertion(ExpectationMessage="to have an event named \'{name}\'")]
         public static TUnit.Assertions.Core.AssertionResult HasEvent(this System.Diagnostics.Activity span, string name) { }

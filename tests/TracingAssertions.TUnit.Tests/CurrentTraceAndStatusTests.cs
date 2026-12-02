@@ -37,14 +37,17 @@ internal sealed class CurrentTraceAndStatusTests
         using var failed = WithStatus(ActivityStatusCode.Error, "Pipeline failed");
         using var bare = WithStatus(ActivityStatusCode.Error, description: null);
         using var ok = WithStatus(ActivityStatusCode.Ok, "ignored by .NET for Ok");
+        using var multiline = WithStatus(ActivityStatusCode.Error, "Card\ndeclined");
 
         await Assert.That(failed).HasErrorStatus("Pipeline failed");
         await Assert.That(await FailureText.OfAsync(async () => await Assert.That(failed).HasErrorStatus("Card declined")))
-            .IsEqualTo("Expected to have status Error with description 'Card declined'\nbut it had status Error with description 'Pipeline failed'");
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Error with description 'Pipeline failed' (expected 'Card declined')");
         await Assert.That(await FailureText.OfAsync(async () => await Assert.That(bare).HasErrorStatus("Pipeline failed")))
-            .IsEqualTo("Expected to have status Error with description 'Pipeline failed'\nbut it had status Error without a description");
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Error without a description (expected 'Pipeline failed')");
         await Assert.That(await FailureText.OfAsync(async () => await Assert.That(ok).HasErrorStatus("Pipeline failed")))
-            .IsEqualTo("Expected to have status Error with description 'Pipeline failed'\nbut it had status Ok without a description");
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Ok without a description (expected 'Pipeline failed')");
+        await Assert.That(await FailureText.OfAsync(async () => await Assert.That(multiline).HasErrorStatus("Card\\ndeclined")))
+            .IsEqualTo("Expected to have status Error with the expected description\nbut it had status Error with description 'Card\\ndeclined' (expected 'Card\\\\ndeclined')");
         await Assert.That(() => SpanAssertions.HasErrorStatus(null!, "x")).Throws<ArgumentNullException>();
         await Assert.That(() => SpanAssertions.HasErrorStatus(failed, null!)).Throws<ArgumentNullException>();
     }

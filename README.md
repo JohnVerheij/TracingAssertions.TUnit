@@ -128,7 +128,8 @@ await Assert.That(span).HasOperationName("order.pipeline");
 ```
 
 `SpanCapture.ForSource` starts a raw `ActivityListener` that samples `AllDataAndRecorded` by default and
-collects every stopped `Activity` from the named source. Create one per test with `using`;
+collects every stopped `Activity` from the named source (once scoped with `InCurrentTrace()`, those of one trace;
+see [Parallel tests](#parallel-tests)). Create one per test with `using`;
 disposing it detaches the listener. Querying `ChildrenOf(root)` instead of the whole capture keeps the
 test from passing on another parallel test's span (see [Parallel tests](#parallel-tests)).
 
@@ -223,8 +224,9 @@ await Assert.That(capture).HasNoSpan("order.refund");
   TUnit's `TestWebApplicationFactory`, which sends the trace along.
 - **What is not:** work queued without the execution context (`ThreadPool.UnsafeQueueUserWorkItem`, a thread
   started under `ExecutionContext.SuppressFlow()`), the background spans of a host or service started before the
-  test, a consumer that starts a new root for a message, and a request through a client that does not send the
-  trace (Microsoft's `WebApplicationFactory` client).
+  test, a consumer that starts a new root for a message, a request through a client that does not send the
+  trace (Microsoft's `WebApplicationFactory` client), and a span started after the test sets `Activity.Current = null`
+  (see [Root spans and the test runner](#root-spans-and-the-test-runner)): it begins a new trace.
 - **A negative or zero-count assertion covers the trace only:** `HasNoSpan` and `HasSpanCount(0)` pass when the
   span went to another trace (work queued without the execution context, a client that does not send the trace),
   and a failure note is written only on a failure. Pair them with a positive assertion on the same flow, such as
@@ -233,8 +235,8 @@ await Assert.That(capture).HasNoSpan("order.refund");
 - **Create the capture in the test method,** before the work starts. The call is synchronous, so the root it may
   start stays current for the test; a capture created inside an awaited `async` helper, a constructor or a hook
   does not hand its root to the test body.
-- **Spans of other traces are not sampled** by a scoped capture, so it does not make another test's spans
-  recorded. When it left spans out, a capture-level failure and a `HasChildSpan` or `HasChildSpanCount` failure say
+- **Spans of other traces are not sampled** once the capture is scoped, so it does not make another test's spans
+  recorded; a span that starts between `ForSource` and the call is, so chain the call. When it left spans out, a capture-level failure and a `HasChildSpan` or `HasChildSpanCount` failure say
   how many, after the tree (or after the line that says no spans were captured):
   `(3 span(s) of the listened sources were in other traces and left out, because this capture keeps only the trace it was scoped to)`.
   The count includes the spans of tests running in parallel on the source, so it is a hint, not a proof: when the
@@ -268,14 +270,17 @@ records TUnit's own activity sources, such as an OpenTelemetry tracer provider i
   before the call; in an `async` test method the change does not leak out of the test. While it is
   `null`, a span the test starts outside any other span begins a new trace instead of joining the root
   it started earlier or the test's activity, so when more spans follow the call, save the previous value
-  and restore it in a `finally` block.
+  and restore it in a `finally` block. Such a span is in another trace, so a capture scoped with `InCurrentTrace()`
+  leaves it out: assert it on an unscoped capture. The root that `InCurrentTrace()` starts when no activity is
+  current is a parent as well, so `IsRoot()` fails for the code's spans under it too.
 - **Sampling:** a lower result passed to `ForSource(name, ActivitySamplingResult)` takes effect only
   when no other listener records the span, because an activity's sampling is the maximum across all
   listeners. The HTML report listens to every source and records every span in a test's trace. With the
   report on, a result above `PropagationData` (for example `AllData`) applies to spans outside the
   test's trace (`Activity.Current` cleared); `None` and `PropagationData` are raised to
   `PropagationData`, so the span is still created and captured. With the report off and no other
-  listener, the chosen result applies everywhere. `ActivitySamplingResult.None` creates no activity, so
+  listener, the chosen result applies everywhere, except that a capture scoped with `InCurrentTrace()` returns
+  `None` for a span of another trace, so `StartActivity` returns `null` for it. `ActivitySamplingResult.None` creates no activity, so
   nothing is captured unless another listener samples it.
 
 ## Finding a span
@@ -388,7 +393,7 @@ Span assertions on `Assert.That(span)` where `span` is a `System.Diagnostics.Act
 | `HasTag(key)` | The span carries a tag `key` with a non-null value. |
 | `HasTagValue(key, value)` | The span's tag `key` matches `value` (compared by invariant `ToString`). |
 | `HasStatus(status)` | The span's `Status` equals the given `ActivityStatusCode`. |
-| `HasErrorStatus(description)` *(v0.5.0+)* | The span's `Status` is `Error` and its `StatusDescription` equals `description` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. .NET keeps a description only with `Error`. For an `Error` without a description, assert `HasStatus(ActivityStatusCode.Error)`. The failure names the status and description the span had. |
+| `HasErrorStatus(description)` *(v0.5.0+)* | The span's `Status` is `Error` and its `StatusDescription` equals `description` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. .NET keeps a description only with `Error`. For an `Error` without a description, assert `HasStatus(ActivityStatusCode.Error)`. The failure names the status and description the span had, and the expected description. |
 | `HasKind(kind)` *(v0.2.0+)* | The span's `Kind` equals the given `ActivityKind` (for example `Server` for an inbound request, `Client` for an outbound call). |
 | `IsChildOf(parent)` | The span is a direct child of `parent` (same trace, `ParentSpanId` equals the parent's `SpanId`). With hierarchical activity IDs the `ParentId` is compared with the parent's `Id`; a hierarchical span is never the child of a W3C span. A span that has not started is nobody's child, also when `SetParentId` has filled in its parent ID. The failure names the span's actual parent. |
 | `IsRoot()` *(v0.2.0+)* | The span has no parent: its `ParentId` is `null` (with W3C IDs that is the same as a default `ParentSpanId`). A span that has not started is a root unless `SetParentId` gave it a parent. Inside a TUnit test, the code's spans usually have the test runner's activity as parent: see [Root spans and the test runner](#root-spans-and-the-test-runner). |

@@ -13,7 +13,8 @@ namespace TracingAssertions;
 /// <see cref="ActivitySource"/>s. Starts a raw <see cref="ActivityListener"/> sampling at
 /// <see cref="ActivitySamplingResult.AllDataAndRecorded"/> by default (the <c>ForSource</c> and
 /// <c>ForSources</c> overloads accept another <see cref="ActivitySamplingResult"/>) and collects every
-/// stopped activity from the listened source(s). Disposing detaches the listener.
+/// stopped activity from the listened source(s), or, once scoped with <see cref="InCurrentTrace"/>, those of one trace.
+/// Disposing detaches the listener.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -46,8 +47,14 @@ public sealed class SpanCapture : IDisposable
     private readonly ConcurrentQueue<Activity> _captured = new();
     private TraceScope? _scope;
 
+    /// <summary>Serializes <see cref="InCurrentTrace"/> and <see cref="Dispose"/>: of two calls at the same time one scopes
+    /// the capture and the other throws without disposing it, and a root that a call starts is always stopped. Listeners
+    /// are told of the root's start and stop under it; one that disposes the capture on the same thread (the lock is
+    /// reentrant) makes <see cref="InCurrentTrace"/> stop the root and throw.</summary>
+    private readonly Lock _gate = new();
+
     /// <summary>Whether the capture was disposed: set by <see cref="Dispose"/>, after which
-    /// <see cref="InCurrentTrace"/> throws.</summary>
+    /// <see cref="InCurrentTrace"/> throws. Read and written under <see cref="_gate"/>.</summary>
     private bool _disposed;
 
     /// <summary>The message for a second <see cref="InCurrentTrace"/> call, checked before the current activity, so a
@@ -82,7 +89,8 @@ public sealed class SpanCapture : IDisposable
     /// <paramref name="sampling"/> result.</summary>
     /// <remarks>The default <see cref="ForSource(string)"/> forces
     /// <see cref="ActivitySamplingResult.AllDataAndRecorded"/>, so code that branches on
-    /// <see cref="Activity.IsAllDataRequested"/> always takes the recorded path under test. Pass a
+    /// <see cref="Activity.IsAllDataRequested"/> takes the recorded path under test (except a span of another trace once
+    /// the capture is scoped with <see cref="InCurrentTrace"/>, which it does not sample). Pass a
     /// lower result (for example <see cref="ActivitySamplingResult.PropagationData"/>) to exercise the
     /// not-fully-sampled branch. Note that an activity's effective sampling is the maximum requested by
     /// any active listener, so this lower result only takes effect when no other listener requests a
@@ -171,38 +179,37 @@ public sealed class SpanCapture : IDisposable
     /// </para>
     /// </remarks>
     /// <returns>This capture.</returns>
-    /// <exception cref="InvalidOperationException">The capture is already scoped to a trace, or the current activity
-    /// uses hierarchical ids, which carry no trace id. In the second case the capture is disposed before the exception:
-    /// chained after <c>ForSource</c>, it is not yet held by the caller, and its listener would sample the source for the
-    /// rest of the process.</exception>
-    /// <exception cref="ObjectDisposedException">The capture is disposed.</exception>
+    /// <exception cref="InvalidOperationException">The capture is already scoped to a trace (of two calls at the same
+    /// time, one scopes it and the other throws), or the current activity uses hierarchical ids, which carry no trace id.
+    /// In the second case the capture is disposed before the exception: chained after <c>ForSource</c>, it is not yet held
+    /// by the caller, and its listener would sample the source for the rest of the process.</exception>
+    /// <exception cref="ObjectDisposedException">The capture is disposed, also by a call on hierarchical ids at the same
+    /// time.</exception>
     public SpanCapture InCurrentTrace()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
-        if (Volatile.Read(ref _scope) is not null)
-            throw new InvalidOperationException(AlreadyScoped);
-
-        TraceScope scope;
-        if (Activity.Current is { } current)
+        lock (_gate)
         {
-            if (current.IdFormat is not ActivityIdFormat.W3C)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_scope is not null)
+                throw new InvalidOperationException(AlreadyScoped);
+
+            var current = Activity.Current;
+            if (current is { IdFormat: not ActivityIdFormat.W3C })
             {
-                Dispose();
+                DisposeUnderGate();
                 throw new InvalidOperationException("The current activity uses hierarchical ids, which carry no trace id: InCurrentTrace needs a W3C activity, or none.");
             }
 
-            scope = new TraceScope(current.TraceId);
-        }
-        else
-        {
-            scope = new TraceScope();
-        }
+            var scope = current is null ? new TraceScope() : new TraceScope(current.TraceId);
 
-        if (Interlocked.CompareExchange(ref _scope, scope, comparand: null) is null)
+            // A listener told of the root's start can dispose the capture on this thread.
+            if (_disposed)
+                scope.Release();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            Volatile.Write(ref _scope, scope);
             return this;
-
-        scope.Release();
-        throw new InvalidOperationException(AlreadyScoped);
+        }
     }
 
     /// <summary>The spans captured so far, in completion (activity-stopped) order. Each access
@@ -356,9 +363,19 @@ public sealed class SpanCapture : IDisposable
     /// any.</summary>
     public void Dispose()
     {
-        Volatile.Write(ref _disposed, true);
+        lock (_gate)
+        {
+            DisposeUnderGate();
+        }
+    }
+
+    /// <summary>Marks the capture disposed, detaches the listener and stops the root, if any; the caller holds
+    /// <see cref="_gate"/>.</summary>
+    private void DisposeUnderGate()
+    {
+        _disposed = true;
         _listener.Dispose();
-        Volatile.Read(ref _scope)?.Release();
+        _scope?.Release();
     }
 
     /// <summary>The trace a capture is scoped to, and the root activity the capture started for it, if the test had no

@@ -120,10 +120,11 @@ public static class SpanAssertions
     /// <param name="span">The captured span.</param>
     /// <param name="description">The expected status description.</param>
     /// <returns>A passing assertion when the status is <see cref="ActivityStatusCode.Error"/> with the description;
-    /// otherwise a failing assertion naming the observed status and description.</returns>
+    /// otherwise a failing assertion naming the observed status and description, and the expected description, both
+    /// quoted with line breaks written out.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="span"/> or <paramref name="description"/> is
     /// <see langword="null"/>.</exception>
-    [GenerateAssertion(ExpectationMessage = "to have status Error with description '{description}'")]
+    [GenerateAssertion(ExpectationMessage = "to have status Error with the expected description")]
     public static AssertionResult HasErrorStatus(this Activity span, string description)
     {
         ArgumentNullException.ThrowIfNull(span);
@@ -135,9 +136,10 @@ public static class SpanAssertions
             return AssertionResult.Passed;
         }
 
+        var expected = string.Concat(" (expected ", SpanDescriptions.Quote(description), ")");
         return AssertionResult.Failed(span.StatusDescription is { } actual
-            ? string.Concat("it had status ", span.Status.ToString(), " with description '", actual, "'")
-            : string.Concat("it had status ", span.Status.ToString(), " without a description"));
+            ? string.Concat("it had status ", span.Status.ToString(), " with description ", SpanDescriptions.Quote(actual), expected)
+            : string.Concat("it had status ", span.Status.ToString(), " without a description", expected));
     }
 
     /// <summary>Asserts that <paramref name="span"/> is a direct child of <paramref name="parent"/>: it was started

@@ -65,7 +65,8 @@ await Assert.That(span).HasOperationName("order.created");
 ```
 
 Create the capture before the code runs (without any listener `StartActivity` returns `null` and the span is not created), assert
-after the spans stopped, and scope the capture to the test's trace with `InCurrentTrace()` (v0.5.0+), or the
+after the spans stopped, and scope the capture to the test's trace with `InCurrentTrace()` (v0.5.0+; a negative or
+zero-count assertion then covers that trace only, see [Parallel tests](https://github.com/JohnVerheij/TracingAssertions.TUnit#parallel-tests)), or the
 assertions to a root activity the test starts (`capture.ChildrenOf(root)`): the listener is process-wide, so
 tests running in parallel see each other's spans, and inside a TUnit test the code's spans have the test runner's activity as parent when
 TUnit's HTML report (or another listener on TUnit's activity source) is on. `ChildrenOf`, `IsChildOf`,

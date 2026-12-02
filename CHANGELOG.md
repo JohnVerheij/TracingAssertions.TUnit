@@ -15,12 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-01: a capture scoped to the test's trace, HasErrorStatus
+## [0.5.0] - 2026-12-02: a capture scoped to the test's trace, HasErrorStatus
 
 ### Added
 
 - **`SpanCapture.InCurrentTrace()`** keeps only the spans of the current trace: the trace of `Activity.Current` when it is called (inside a TUnit test, the test's own trace while TUnit's HTML report is on), or of a root activity that the capture starts when there is none and stops when it is disposed. Spans of other traces, such as those of a test running in parallel on the same source, are left out of `Captured`, the queries and every assertion, also those that stopped before the call, and the capture no longer samples them. Whole-capture assertions (`HasSpan`, `HasNoSpan`, `HasSpanCount`) become safe in parallel without `[NotInParallel]` when each test has its own trace; a negative or zero-count assertion covers that trace only, so a span the code starts outside it passes `HasNoSpan`. Call it right after `ForSource` or `ForSources`, in the test method, before the work starts. It throws `InvalidOperationException` when called twice, or when the current activity uses hierarchical ids, which carry no trace id (then it disposes the capture first, so a chained call leaks no listener), and `ObjectDisposedException` on a disposed capture.
-- **`HasErrorStatus(description)`** on a span asserts the status `Error` with that `StatusDescription` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. The failure names the status and the description the span had. It is not an overload of `HasStatus`, because a string second argument would bind to the caller-expression parameter of `HasStatus(status)`.
+- **`HasErrorStatus(description)`** on a span asserts the status `Error` with that `StatusDescription` (ordinal), as `SetStatus(ActivityStatusCode.Error, description)` sets them. The failure names the status and the description the span had, and the expected description, both quoted with line breaks written out. It is not an overload of `HasStatus`, because a string second argument would bind to the caller-expression parameter of `HasStatus(status)`.
 
 ### Changed
 
