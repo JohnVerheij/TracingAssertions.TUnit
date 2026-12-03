@@ -74,7 +74,7 @@ dotnet add package TracingAssertions.TUnit
 dotnet add package TracingAssertions
 ```
 
-**Requirements:** TUnit 1.90.2 or later, .NET 10 or .NET 11. AOT-compatible, trimmable.
+**Requirements:** TUnit 1.90.3 or later, .NET 10 or .NET 11. AOT-compatible, trimmable.
 
 ## Package layout
 
