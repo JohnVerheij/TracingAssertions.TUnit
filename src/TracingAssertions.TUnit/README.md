@@ -40,7 +40,7 @@ The framework-agnostic core (`TracingAssertions`) ships `SpanCapture` for collec
 dotnet add package TracingAssertions.TUnit
 ```
 
-**Requirements:** TUnit 1.90.5 or later, .NET 10 or .NET 11. The framework-agnostic `TracingAssertions` core comes transitively.
+**Requirements:** TUnit 1.90.6 or later, .NET 10 or .NET 11. The framework-agnostic `TracingAssertions` core comes transitively.
 
 ## Quick start
 
