@@ -129,6 +129,78 @@ internal sealed class CodeFixTests
             """,
             cancellationToken);
 
+    /// <summary>A description that every <c>[Arguments]</c> of the test gives as a string is merged like a constant.</summary>
+    [Test]
+    public Task ErrorStatus_DataDrivenDescription_BecomesHasErrorStatus(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyFixAsync(
+            new ErrorStatusInTwoStepsAnalyzer(),
+            new ErrorStatusInTwoStepsCodeFixProvider(),
+            AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                private readonly Activity _span = new("order.place");
+
+                [Test]
+                [Arguments("Payment declined")]
+                [Arguments("Out of stock")]
+                public async Task Fails(string expected)
+                {
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);|}
+                }
+            }
+            """,
+            AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                private readonly Activity _span = new("order.place");
+
+                [Test]
+                [Arguments("Payment declined")]
+                [Arguments("Out of stock")]
+                public async Task Fails(string expected)
+                {
+                    await Assert.That(_span).HasErrorStatus(expected);
+                }
+            }
+            """,
+            cancellationToken);
+
+    /// <summary>The reads of the whole capture outside an assertion (<c>FindByOperationName</c>, <c>Captured</c>,
+    /// <c>SpanTreeRenderer.Render</c>) lead to the same single edit where the capture is created.</summary>
+    [Test]
+    public Task UnscopedCapture_Reads_AreScopedWhereTheCaptureIsCreated(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyFixAsync(
+            new UnscopedCaptureAnalyzer(),
+            new UnscopedCaptureCodeFixProvider(),
+            AnalyzerHarness.Usings + """
+            public class OrderTests
+            {
+                [Test]
+                public async Task Places()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders");
+                    var place = {|TRACEA002:capture|}.FindByOperationName("order.place");
+                    await Assert.That({|TRACEA002:capture|}.Captured).Count().IsEqualTo(2);
+                    Console.WriteLine($"{place} {SpanTreeRenderer.Render({|TRACEA002:capture|})}");
+                }
+            }
+            """,
+            AnalyzerHarness.Usings + """
+            public class OrderTests
+            {
+                [Test]
+                public async Task Places()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders").InCurrentTrace();
+                    var place = capture.FindByOperationName("order.place");
+                    await Assert.That(capture.Captured).Count().IsEqualTo(2);
+                    Console.WriteLine($"{place} {SpanTreeRenderer.Render(capture)}");
+                }
+            }
+            """,
+            cancellationToken);
+
     /// <summary><c>.InCurrentTrace()</c> is appended to the <c>ForSource</c> call that creates the capture, so one edit
     /// scopes every assertion on it.</summary>
     [Test]

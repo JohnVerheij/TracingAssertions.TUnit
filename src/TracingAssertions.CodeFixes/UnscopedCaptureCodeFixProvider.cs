@@ -16,7 +16,7 @@ namespace TracingAssertions.CodeFixes;
 /// <summary>
 /// Fixes <c>TRACEA002</c>: appends <c>.InCurrentTrace()</c> to the <c>SpanCapture.ForSource(...)</c> or
 /// <c>SpanCapture.ForSources(...)</c> call that creates the capture, so the capture keeps only the spans of the test's
-/// trace and every assertion on it, not only the reported one, is scoped. The fix scopes the capture where it is
+/// trace and every read of it, not only the reported one, is scoped. The fix scopes the capture where it is
 /// created, not at the assertion: <c>InCurrentTrace()</c> throws when a capture is scoped twice, and called after the
 /// work with no current activity it starts a new trace, which holds none of the spans the work emitted.
 /// </summary>
@@ -68,7 +68,7 @@ public sealed class UnscopedCaptureCodeFixProvider : CodeFixProvider
         return Fix(editor, diagnostics);
     }
 
-    /// <summary>Scopes the capture of each diagnostic, once per capture: several assertions on one capture point at the
+    /// <summary>Scopes the capture of each diagnostic, once per capture: several reads of one capture point at the
     /// same creation.</summary>
     /// <param name="editor">The editor of the document.</param>
     /// <param name="diagnostics">The diagnostics to fix.</param>

@@ -5,4 +5,4 @@
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 TRACEA001 | TracingAssertions | Info | Error status checked in two steps
-TRACEA002 | TracingAssertions | Info | Whole capture asserted in a test that may run in parallel
+TRACEA002 | TracingAssertions | Info | Whole capture read in a test that may run in parallel

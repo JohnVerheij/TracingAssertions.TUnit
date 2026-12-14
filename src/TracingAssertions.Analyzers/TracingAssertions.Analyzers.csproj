@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The analyzers that report an error status checked in two steps and a whole capture asserted in a test that may run
+    The analyzers that report an error status checked in two steps and a whole capture read in a test that may run
     in parallel. They ship inside the TracingAssertions.TUnit package under analyzers/dotnet/cs, next to their code
     fixes (TracingAssertions.CodeFixes), and are not a package of their own. netstandard2.0 is the target every C#
     compiler loads an analyzer from. This project references no Workspaces assembly (Roslyn rule RS1038): the command-line

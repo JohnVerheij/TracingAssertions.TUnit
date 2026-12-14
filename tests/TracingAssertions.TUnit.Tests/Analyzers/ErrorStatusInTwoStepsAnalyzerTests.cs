@@ -232,6 +232,277 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             }
             """], cancellationToken);
 
+    /// <summary>White space and line breaks inside the two statements do not keep them apart.</summary>
+    [Test]
+    public Task StatementsOverSeveralLines_AreInfo(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task MultiLine(Activity span)
+                {
+                    {|TRACEA001:await Assert.That(span)
+                        .HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription)
+                        .IsEqualTo("boom");|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a comment or a directive inside either statement, which the merged statement would lose: in
+    /// the argument list of <c>HasStatus</c>, on a line of its own inside the second statement, after the
+    /// <see langword="await"/> of the first, and an <c>#if</c> around the expected description, closed inside the
+    /// statement.</summary>
+    [Test]
+    public Task CommentsOrDirectivesInsideTheStatements_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task InTheStatus(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error /* set by the gateway */);
+                    await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                }
+
+                public async Task LineInTheDescription(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription)
+                        // the gateway's text
+                        .IsEqualTo("boom");
+                }
+
+                public async Task AfterTheAwait(Activity span)
+                {
+                    await /* the status */ Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                }
+
+                public async Task Directive(Activity span)
+                {
+                    await Assert.That(span.StatusDescription).IsEqualTo(
+            #if DEBUG
+                        "debug"
+            #else
+                        "boom"
+            #endif
+                        );
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Reported: a description known not to be <see langword="null"/>: a constant (also with nullable reference
+    /// types off), a local or a parameter of a method that is not a test whose flow state is not-null, and a parameter
+    /// of a test that every <c>[Arguments]</c> of the test gives a string, at its position.</summary>
+    [Test]
+    public Task DescriptionsKnownNotNull_AreInfo(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            #nullable disable
+            public class Disabled
+            {
+                private readonly Activity _span = new("work");
+
+                public async Task Constant()
+                {
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo("boom");|}
+                }
+
+                [Test]
+                [Arguments("boom")]
+                public async Task Row(string expected)
+                {
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);|}
+                }
+            }
+            #nullable restore
+
+            public class DataDriven
+            {
+                private readonly Activity _span = new("work");
+
+                [Test]
+                [Arguments("boom")]
+                [Arguments("Payment declined")]
+                public async Task Rows(string expected)
+                {
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);|}
+                }
+
+                [Test]
+                [Arguments("order.place", "boom")]
+                public async Task Second(string name, string expected)
+                {
+                    await Assert.That(_span.OperationName).IsEqualTo(name);
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected!);|}
+                }
+
+                public async Task Helper(string text)
+                {
+                    var local = "boom";
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(text);|}
+                    {|TRACEA001:await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(local);|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a description that may be <see langword="null"/>, which would pass <c>IsEqualTo</c> on a span
+    /// without a description and throw in <c>HasErrorStatus</c>: a <see langword="null"/> constant, and a local or a
+    /// parameter with nullable reference types off.</summary>
+    [Test]
+    public Task DescriptionsThatMayBeNull_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            #nullable disable
+            public class Disabled
+            {
+                public async Task Local(Activity span)
+                {
+                    string expected = null;
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(expected);
+                }
+
+                public async Task Parameter(Activity span, string expected)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(expected);
+                }
+            }
+            #nullable restore
+
+            public class Spans
+            {
+                public async Task NullConstant(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo((string?)null);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a parameter of a test whose rows may give it <see langword="null"/> or something else than a
+    /// string: <c>[Arguments(null)]</c>, a row with <see langword="null"/> or a number at its position, and a row with too
+    /// few values. Its declared type proves nothing.</summary>
+    [Test]
+    public Task TestParametersWithANullRow_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class DataDriven
+            {
+                private readonly Activity _span = new("work");
+
+                [Test]
+                [Arguments(null)]
+                public async Task NullRow(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments("boom")]
+                [Arguments((string?)null)]
+                public async Task OneNullRow(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments("order.place", null)]
+                public async Task NullAtItsPosition(string name, string expected)
+                {
+                    await Assert.That(_span.OperationName).IsEqualTo(name);
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments(42)]
+                public async Task Number(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments()]
+                public async Task TooFew(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a parameter of a test whose data sources cannot be read (another data source than
+    /// <c>[Arguments]</c>, or none), and a <c>string?</c> parameter, which the merged call would warn about.</summary>
+    [Test]
+    public Task TestParametersWithOtherSources_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class DataDriven
+            {
+                private readonly Activity _span = new("work");
+
+                [Test]
+                [Arguments("boom")]
+                [MethodDataSource(nameof(Descriptions))]
+                public async Task OtherSource(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                public async Task NoSource(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments("boom")]
+                public async Task MaybeNull(string? expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                public static IEnumerable<string> Descriptions() => ["boom"];
+            }
+            """], cancellationToken);
+
+    /// <summary>An <c>[Arguments]</c> that does not compile is read without an exception and proves nothing.</summary>
+    [Test]
+    public async Task ArgumentsThatDoNotCompile_ProveNothing(CancellationToken cancellationToken)
+    {
+        var (errors, diagnostics, exceptions) = await AnalyzerHarness.AnalyzeAsync(new ErrorStatusInTwoStepsAnalyzer(), AnalyzerHarness.Usings + """
+            public class DataDriven
+            {
+                private readonly Activity _span = new("work");
+
+                [Test]
+                [Arguments(Missing)]
+                public async Task Broken(string expected)
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+            }
+            """, cancellationToken);
+
+        using (Assert.Multiple())
+        {
+            await Assert.That(errors).IsNotEmpty();
+            await Assert.That(diagnostics).IsEmpty();
+            await Assert.That(exceptions).IsEmpty();
+        }
+    }
+
     /// <summary>Left alone: an expected description that is not a single positional string known not to be
     /// <see langword="null"/>, a value other than <c>StatusDescription</c>, and a span that reading twice could change
     /// (a call, an indexer, an element).</summary>

@@ -258,12 +258,13 @@ await Assert.That(capture).HasNoSpan("order.refund");
 
 Without `InCurrentTrace()`, assertions scoped to the test's root (`ChildrenOf(root)`) are unaffected, and so are
 lookups by a tag value that only this test uses (`FindByOperationNameAndTag("order.place", "order.id", orderId)`).
-Assertions over the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`) and `FindByOperationName`
-can see another test's spans: scope the capture, or serialize the tests that emit on the source with a keyed
+Assertions over the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`), `FindByOperationName` and
+`SpanTreeRenderer.Render(capture)` can see another test's spans: scope the capture, or serialize the tests that emit
+on the source with a keyed
 constraint such as `[NotInParallel("Shop.Orders")]`, on every test that runs the code, not only on the tests that
 capture.
 
-*(v0.6.0+)* The analyzer [`TRACEA002`](#tracea002) points out a whole-capture assertion on a capture that is not
+*(v0.6.0+)* The analyzer [`TRACEA002`](#tracea002) points out a read of the whole capture on a capture that is not
 scoped, in a test that may run in parallel, and its code fix adds `InCurrentTrace()` where the capture is created.
 
 ## Root spans and the test runner
@@ -474,7 +475,7 @@ and they do not fail a build that treats warnings as errors. Raise a rule in `.e
 | Rule | Severity | Reports | Code fix |
 |---|---|---|---|
 | [`TRACEA001`](#tracea001) | Info | `HasStatus(ActivityStatusCode.Error)` and an `IsEqualTo` on the `StatusDescription` of the same span, in two adjacent statements | One `HasErrorStatus(description)` |
-| [`TRACEA002`](#tracea002) | Info | `HasSpan`, `HasNoSpan` or `HasSpanCount` on a capture that is not scoped to the test's trace, in a test that may run in parallel | `.InCurrentTrace()` where the capture is created |
+| [`TRACEA002`](#tracea002) | Info | A read of the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`, `FindByOperationName`, `SpanTreeRenderer.Render`) on a capture that is not scoped to the test's trace, in a test that may run in parallel | `.InCurrentTrace()` where the capture is created |
 
 The package is for test projects only, so the rules read every file of a project that references it; generated code
 is left out. They ship in the adapter, not in the core: they guard its assertions, so a project that references only
@@ -500,26 +501,34 @@ await Assert.That(span).HasErrorStatus("Payment declined");
 ```
 
 `HasErrorStatus` *(v0.5.0+)* checks the status `Error` and the description in one assertion, ordinally, as TUnit's
-`IsEqualTo` compares strings, so the test checks the same thing; its failure names the status and the description the
-span had.
+`IsEqualTo` compares strings, so for a description that is not `null` the test checks the same thing, and the rule
+reports only such descriptions; its failure names the status and the description the span had.
 
 What counts as the two steps:
 
-- **Next to each other** in a block or a `case` section, with nothing but white space between them. A comment or a
-  directive between them leaves them alone, so the fix loses nothing.
+- **Next to each other** in a block or a `case` section, with nothing but white space and line breaks inside them and
+  between them. A comment or a directive inside either statement or between them leaves them alone, so the fix loses
+  nothing; the comments before the first statement and after the last are kept.
 - **The same span**, written the same way in both: a local, a parameter, `this`, or a field or property (not an
   indexer) of one of those or of a type. The parentheses and the `!` around it do not count, and
   `span!.StatusDescription` and `span?.StatusDescription` are the description of `span`. `_span` and `this._span` are
   different text and do not pair.
-- **The description** is the one positional argument of TUnit's `IsEqualTo`: a string that the nullable analysis does
-  not see as possibly `null` (`HasErrorStatus` rejects `null`).
+- **The description** is the one positional argument of TUnit's `IsEqualTo`, a string known not to be `null`:
+  `HasErrorStatus` throws `ArgumentNullException` on `null`, where `IsEqualTo(null)` passes on a span without a
+  description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` (with
+  nullable reference types off it sees nothing, so a local or a parameter of another method does not count). A
+  parameter of a test counts only when every data source of the test is an `[Arguments]` with a string at the
+  parameter's position, also with nullable reference types off: the parameter's type says nothing of what
+  `[Arguments(null)]` or a `[MethodDataSource]` passes.
 - **Nothing chained** after either assertion.
 
-Left alone: another status, a status held in a variable, two different spans, a statement or a comment between the
-two, a chain (`.And.HasTag(...)`, `.IgnoringCase()`, `.Because(...)`), an `IsEqualTo` with a comparison, a comparer
-or a named argument, a `null` or possibly `null` description, and a span that a second read could change, such as
-`capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus` or `IsEqualTo`
-that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
+Left alone: another status, a status held in a variable, two different spans, a statement, a comment or a directive
+between the two or inside either of them, a chain (`.And.HasTag(...)`, `.IgnoringCase()`, `.Because(...)`), an
+`IsEqualTo` with a comparison, a comparer or a named argument, a description that may be `null` (a `null` constant, a
+value with nullable reference types off, a `string?` value, a parameter of a test that another data source than
+`[Arguments]` feeds or that an `[Arguments]` gives `null` or no string), and a span that a second read could change,
+such as `capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus` or
+`IsEqualTo` that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
 
 The fix keeps the `Assert.That(...)` of the `HasStatus` statement and its type arguments, takes the argument of the
 `IsEqualTo`, and puts the statement where the first of the two was, with the comments before the first and after the
@@ -527,17 +536,27 @@ last.
 
 ### TRACEA002
 
-**Whole capture asserted in a test that may run in parallel** (Info). A capture listens process-wide: until it is
-scoped, it collects the spans of every trace on its sources, those that tests running at the same time emit included,
-so an assertion over the whole capture can pass or fail because of another test. Reports the capture given to
-`Assert.That` when `HasSpan`, `HasNoSpan` or `HasSpanCount` follows it (also after `.And` or `.Or`, once per
-`Assert.That`), and
+**Whole capture read in a test that may run in parallel** (Info). A capture listens process-wide: until it is scoped,
+it collects the spans of every trace on its sources, those that tests running at the same time emit included, so a
+read of the whole capture can pass, fail or return a span because of another test. Reports the capture at each read of
+the whole capture:
 
-- the capture is a `using` local of the same method, created with `SpanCapture.ForSource(...)` or
-  `SpanCapture.ForSources(...)`, and the method never calls `InCurrentTrace()` on it;
-- the method is a TUnit test (`[Test]`) that TUnit may run in parallel with every other test: no `[NotInParallel]`
-  (with or without constraint keys), `[ParallelGroup]` or `[ParallelLimiter<...>]` on the method, its class, a class
-  around it, a base class of one, or the assembly.
+- `Assert.That(capture)` followed by `HasSpan`, `HasNoSpan` or `HasSpanCount` (also after `.And` or `.Or`, once per
+  `Assert.That`);
+- `capture.Captured`, `capture.FindByOperationName(...)` and `SpanTreeRenderer.Render(capture)`, which read every span
+  of the capture the same way: `FindByOperationName` returns the first span of that name, which can be another
+  test's, and `Render` prints them all;
+
+when
+
+- the capture is a `using` local of the same method, created with `SpanCapture.ForSource(name)` or
+  `SpanCapture.ForSources(names)`, and the method neither calls `InCurrentTrace()` on it nor hands it on (see Left
+  alone below);
+- the method is a TUnit test (`[Test]`) that TUnit may run at the same time as other tests: no `[NotInParallel]` on the
+  method, on the method it overrides, on its class or a base class of it, or on the assembly. A test of an abstract
+  class runs only in the classes that inherit it with `[InheritsTests]`, so it is reported unless every such class of
+  the project has `[NotInParallel]` on itself or a base class; it is also reported when the project has no such class,
+  because the analyzer cannot see how the test runs.
 
 ```csharp
 // Reported at both assertions.
@@ -549,7 +568,7 @@ await Assert.That(capture).HasSpanCount(1);
 await Assert.That(capture).HasNoSpan("order.refund");
 ```
 
-The fix scopes the capture where it is created, so every assertion on it is scoped at once:
+The fix scopes the capture where it is created, so every read of it is scoped at once:
 
 ```csharp
 using var capture = SpanCapture.ForSource("Shop.Orders").InCurrentTrace();
@@ -563,17 +582,56 @@ what is not is under [Parallel tests](#parallel-tests). The fix does not go on t
 (`Assert.That(capture.InCurrentTrace())`): a second call on the same capture throws, and a call after the work, when
 no activity is current, starts a new trace that holds none of the spans the work emitted.
 
-The rule is information, not a warning, because the analyzer cannot see whether other tests emit on the same
-sources: a test whose source is its own, such as a source name no other test uses, is not affected. Keep a capture
-unscoped where the test asserts spans of another trace (code started after `Activity.Current = null`, or a check that
-spans share a trace), and suppress the rule there.
+What TUnit 1.92.1 runs in parallel, as the rule reads it:
 
-Left alone: a capture scoped where it is created or later in the method (`capture.InCurrentTrace();`), a capture whose
-creation the analyzer does not see (a field, a parameter, the result of a helper, a local without `using`),
-`HasSpanWithTag` (a lookup that other tests do not affect when the tag value is the test's own), `ChildrenOf(root)`,
-`HasChildSpan` and `HasChildSpanCount`, a method that is not a test, and a test that `[NotInParallel]`,
-`[ParallelGroup]` or `[ParallelLimiter<...>]` takes out of the general parallel run. `[ParallelGroup]` counts
-although the tests of one group run in parallel with each other: the analyzer cannot see which tests share the group.
+- **`[NotInParallel]`** counts on the test method, the methods it overrides, its class and the base classes, and the
+  assembly, as TUnit reads it from there. A `[NotInParallel]` on a class around the test's class does not count:
+  TUnit does not read it, and such a test runs at the same time as the others.
+- **A keyed `[NotInParallel("Shop.Orders")]`** counts too, but it does not take the test out of the parallel run: it
+  keeps the test from overlapping with the tests that carry the same key. The rule trusts the advice under
+  [Parallel tests](#parallel-tests): put the key on every test that emits on the source, and those tests do not overlap.
+  A test without the key that runs the same code can still put spans into the capture.
+- **`[ParallelGroup]` and `[ParallelLimiter<...>]`** do not count: a test with either still runs at the same time as
+  tests without a constraint.
+- **A generic abstract class:** TUnit's source generator runs the tests it passes on with `[InheritsTests]` under the
+  attributes of the constructed base class, not of the class that inherits them, so a `[NotInParallel]` on that class
+  does not count.
+
+The rule is information, not a warning, because the analyzer cannot see whether other tests emit on the same sources
+(a test whose source is its own, such as a source name no other test uses, is not affected), or whether a test works
+outside its own trace on purpose. For such a test the fix is wrong: the scoped capture leaves the spans of the other
+trace out, so `HasSpan` and `HasSpanCount(n)` fail, and `HasNoSpan` and `HasSpanCount(0)` pass because they then
+cover only the test's trace. Keep the capture unscoped and suppress the rule (or serialize the tests with
+`[NotInParallel]`) when the spans come from:
+
+- **an explicit parent context or a new root:** `source.StartActivity("op", kind, parentContext)` with a context of
+  another trace, such as a new root context
+  `new ActivityContext(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom(), ActivityTraceFlags.None)`, or a
+  span started after `Activity.Current = null`;
+- **a message consumer** that starts a new root for each message, or continues the trace the message carries;
+- **Microsoft's `WebApplicationFactory` client**, which does not send the trace (TUnit's `TestWebApplicationFactory`
+  does);
+- **work queued without the execution context:** `ThreadPool.UnsafeQueueUserWorkItem`, or a thread started under
+  `ExecutionContext.SuppressFlow()`;
+- **a check that spans share a trace** (`SharesTraceWith`), which cannot fail on a capture that keeps one trace.
+
+The scoped creation also throws when the current activity uses hierarchical ids, which carry no trace id: on a capture
+not yet scoped, `InCurrentTrace()` disposes the capture and throws `InvalidOperationException` when `Activity.Current`
+is not a W3C activity, for example under a parent started with `SetIdFormat(ActivityIdFormat.Hierarchical)`, or with
+`Activity.DefaultIdFormat = ActivityIdFormat.Hierarchical` and `Activity.ForceDefaultIdFormat = true`. With no current
+activity it starts a W3C root and does not throw.
+
+Left alone: a capture scoped where it is created or later in the method (`capture.InCurrentTrace();` or
+`capture?.InCurrentTrace();`); a capture created with a sampling overload, `ForSource(name, sampling)` or
+`ForSources(sampling, names)`, since a test that picks the sampling result usually starts its spans outside the
+test's trace, where the chosen result takes effect (see Sampling under
+[Root spans and the test runner](#root-spans-and-the-test-runner)); a capture whose
+creation the analyzer does not see (a field, a parameter, the result of a helper, a local without `using`); a capture
+the method hands on, because a helper could scope it: passed to a method that is not TUnit's or TracingAssertions',
+copied to another variable, or used in any other way than a member access or such a call; reads of a part of the
+capture: `HasSpanWithTag` and `FindByOperationNameAndTag` (lookups that other tests do not affect when the tag value
+is the test's own), `ChildrenOf(root)`, `HasChildSpan` and `HasChildSpanCount`; a method that is not a test; and a
+test that `[NotInParallel]` keeps out of the parallel run as described above.
 
 ### Configuring the rules
 

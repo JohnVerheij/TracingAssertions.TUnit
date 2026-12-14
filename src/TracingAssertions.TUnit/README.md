@@ -85,7 +85,7 @@ errors. Raise a rule in `.editorconfig` to enforce it (`dotnet_diagnostic.TRACEA
 | Rule | Severity | Reports | Code fix |
 |---|---|---|---|
 | `TRACEA001` | Info | `HasStatus(ActivityStatusCode.Error)` and an `IsEqualTo` on the `StatusDescription` of the same span, in two adjacent statements | One `HasErrorStatus(description)` |
-| `TRACEA002` | Info | `HasSpan`, `HasNoSpan` or `HasSpanCount` on a capture that is not scoped to the test's trace, in a test that may run in parallel | `.InCurrentTrace()` where the capture is created |
+| `TRACEA002` | Info | A read of the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`, `FindByOperationName`, `SpanTreeRenderer.Render`) on a capture that is not scoped to the test's trace, in a test that may run in parallel | `.InCurrentTrace()` where the capture is created |
 
 [What each rule reports, what it leaves alone, and the fix.](https://tracingassertions.dev/#analyzers)
 

@@ -10,23 +10,35 @@ using Microsoft.CodeAnalysis.Operations;
 namespace TracingAssertions.Analyzers;
 
 /// <summary>
-/// Reports <c>TRACEA002</c> (info) at the capture given to TUnit's <c>Assert.That</c> when <c>HasSpan</c>,
-/// <c>HasNoSpan</c> or <c>HasSpanCount</c> follows it in the chain (also after <c>.And</c> or <c>.Or</c>, once per
-/// <c>Assert.That</c>), the capture is a <see langword="using"/> local of the same member declared with
-/// <c>SpanCapture.ForSource(...)</c> or <c>SpanCapture.ForSources(...)</c> as its value, the member never calls
-/// <c>InCurrentTrace()</c> on it, and the member is a test TUnit may run in parallel with the others (see
-/// <see cref="TracingSymbols.MayRunInParallel"/>). A capture created elsewhere (a field, a parameter, a helper's result)
-/// is left alone: the analyzer cannot see whether it is scoped.
+/// Reports <c>TRACEA002</c> (info) at each read of a whole capture: the capture given to TUnit's <c>Assert.That</c>
+/// when <c>HasSpan</c>, <c>HasNoSpan</c> or <c>HasSpanCount</c> follows it in the chain (also after <c>.And</c> or
+/// <c>.Or</c>, once per <c>Assert.That</c>), the capture whose <c>Captured</c> or <c>FindByOperationName(...)</c> the
+/// code reads, and the capture given to <c>SpanTreeRenderer.Render</c>. It reports when the capture is a
+/// <see langword="using"/> local of the same member declared with <c>SpanCapture.ForSource(name)</c> or
+/// <c>SpanCapture.ForSources(names)</c> as its value, the member never calls <c>InCurrentTrace()</c> on it and does not
+/// hand it on, and the member is a test TUnit may run in parallel with the others (see
+/// <see cref="TestParallelism.MayRunInParallel"/>).
 /// </summary>
-/// <remarks>The additional location of the diagnostic is the <c>ForSource</c> or <c>ForSources</c> call that creates the
-/// capture: its code fix appends <c>.InCurrentTrace()</c> there, as the documentation recommends, so every assertion on
-/// the capture sees only the test's trace.</remarks>
+/// <remarks>
+/// <para>Left alone: a capture created with a sampling overload (<c>ForSource(name, sampling)</c>,
+/// <c>ForSources(sampling, names)</c>), which marks a test that works outside the test's trace on purpose; a capture
+/// created elsewhere (a field, a parameter, a helper's result), whose scope the analyzer cannot see; and a capture the
+/// member passes to a method that is not TUnit's or TracingAssertions', copies to another variable, or uses in any other
+/// way than a member access or such a call, since a helper could scope it. <c>capture?.InCurrentTrace()</c> is such a
+/// use.</para>
+/// <para>The additional location of the diagnostic is the <c>ForSource</c> or <c>ForSources</c> call that creates the
+/// capture: its code fix appends <c>.InCurrentTrace()</c> there, as the documentation recommends, so every read of the
+/// capture sees only the test's trace.</para>
+/// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
 {
     /// <summary>The capture assertions that read the whole capture.</summary>
     private static readonly ImmutableHashSet<string> WholeCaptureAssertions =
         ImmutableHashSet.Create(StringComparer.Ordinal, "HasSpan", "HasNoSpan", "HasSpanCount");
+
+    /// <summary>The members of <c>SpanCapture</c> that read the whole capture.</summary>
+    private static readonly ImmutableHashSet<string> WholeCaptureMembers = ImmutableHashSet.Create(StringComparer.Ordinal, "Captured", "FindByOperationName");
 
     /// <summary>The factories of <c>SpanCapture</c>, which create a capture that is not scoped.</summary>
     private static readonly ImmutableHashSet<string> Factories = ImmutableHashSet.Create(StringComparer.Ordinal, "ForSource", "ForSources");
@@ -47,14 +59,15 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(static start =>
         {
             var symbols = TracingSymbols.Create(start.Compilation);
-            if (symbols.SpanCaptureAssertions is null || symbols.LimitsParallelism(start.Compilation.Assembly.GetAttributes()))
+            if (symbols.SpanCaptureAssertions is null || symbols.HasNotInParallel(start.Compilation.Assembly.GetAttributes()))
             {
                 return;
             }
 
+            var parallelism = new TestParallelism(symbols, start.Compilation.Assembly);
             start.RegisterOperationBlockStartAction(block =>
             {
-                if (block.OwningSymbol is not IMethodSymbol method || !symbols.MayRunInParallel(method))
+                if (block.OwningSymbol is not IMethodSymbol method || !symbols.IsTest(method))
                 {
                     return;
                 }
@@ -63,13 +76,29 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
                 block.RegisterOperationAction(
                     operation => _ = operation.Operation.Accept(member, argument: null),
                     OperationKind.VariableDeclarator,
-                    OperationKind.Invocation);
-                block.RegisterOperationBlockEndAction(member.Report);
+                    OperationKind.Invocation,
+                    OperationKind.LocalReference);
+                block.RegisterOperationBlockEndAction(end => member.Report(end, parallelism, method));
             });
         });
     }
 
-    /// <summary>The captures of one member and the whole-capture assertions on them.</summary>
+    /// <summary>How a member uses a capture at one reference.</summary>
+    private enum Use
+    {
+        /// <summary>A use that neither reads the whole capture nor can scope it, such as <c>Assert.That(capture)</c>.</summary>
+        Other,
+
+        /// <summary>A read of the whole capture: <c>Captured</c>, <c>FindByOperationName(...)</c> or
+        /// <c>SpanTreeRenderer.Render(capture)</c>.</summary>
+        WholeCaptureRead,
+
+        /// <summary><c>InCurrentTrace()</c> on it, or a use the analyzer cannot follow (a call of another method, a copy):
+        /// the capture is left alone.</summary>
+        LeftAlone,
+    }
+
+    /// <summary>The captures of one member and the reads of the whole capture on them.</summary>
     /// <param name="symbols">The symbols of the compilation.</param>
     private sealed class MemberCaptures(TracingSymbols symbols) : OperationVisitor<object?, object?>
     {
@@ -77,15 +106,15 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
         /// operation actions of one member may run concurrently.</summary>
         private readonly ConcurrentDictionary<ILocalSymbol, IInvocationOperation> _unscoped = new(SymbolEqualityComparer.Default);
 
-        /// <summary>The locals the member calls <c>InCurrentTrace()</c> on.</summary>
-        private readonly ConcurrentDictionary<ILocalSymbol, bool> _scoped = new(SymbolEqualityComparer.Default);
+        /// <summary>The locals the member scopes or uses in a way the analyzer cannot follow.</summary>
+        private readonly ConcurrentDictionary<ILocalSymbol, bool> _leftAlone = new(SymbolEqualityComparer.Default);
 
-        /// <summary>The <c>Assert.That</c> calls followed by a whole-capture assertion, with the local they assert on.</summary>
-        private readonly ConcurrentDictionary<IInvocationOperation, ILocalSymbol> _assertions = new();
+        /// <summary>The syntax of each read of a whole capture, where it is reported, with the local it reads.</summary>
+        private readonly ConcurrentDictionary<SyntaxNode, ILocalSymbol> _reads = new();
 
         /// <summary>Records a <see langword="using"/> local whose value is a capture that <c>ForSource</c> or
-        /// <c>ForSources</c> creates. A <see langword="using"/> local cannot be assigned again, so that value is the one
-        /// every assertion on it sees.</summary>
+        /// <c>ForSources</c> creates without a sampling result. A <see langword="using"/> local cannot be assigned again,
+        /// so that value is the one every read of it sees.</summary>
         /// <param name="operation">The declarator.</param>
         /// <param name="argument">Not used.</param>
         /// <returns><see langword="null"/>.</returns>
@@ -95,7 +124,8 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
                 && operation.Initializer is { } initializer
                 && TracingSymbols.SkipConversions(initializer.Value) is IInvocationOperation call
                 && Factories.Contains(call.TargetMethod.Name)
-                && TracingSymbols.Is(call.TargetMethod.ContainingType, symbols.SpanCapture))
+                && TracingSymbols.Is(call.TargetMethod.ContainingType, symbols.SpanCapture)
+                && !call.TargetMethod.Parameters.Any(parameter => TracingSymbols.Is(parameter.Type, symbols.ActivitySamplingResult)))
             {
                 _unscoped[operation.Symbol] = call;
             }
@@ -103,49 +133,109 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
             return null;
         }
 
-        /// <summary>Records an <c>InCurrentTrace()</c> call on a local, and a <c>HasSpan</c>, <c>HasNoSpan</c> or
-        /// <c>HasSpanCount</c> on <c>Assert.That(local)</c>.</summary>
+        /// <summary>Records a <c>HasSpan</c>, <c>HasNoSpan</c> or <c>HasSpanCount</c> on <c>Assert.That(local)</c>, at
+        /// the local.</summary>
         /// <param name="operation">The invocation.</param>
         /// <param name="argument">Not used.</param>
         /// <returns><see langword="null"/>.</returns>
         public override object? VisitInvocation(IInvocationOperation operation, object? argument)
         {
             var method = operation.TargetMethod;
-            if (string.Equals(method.Name, "InCurrentTrace", StringComparison.Ordinal) && TracingSymbols.Is(method.ContainingType, symbols.SpanCapture))
-            {
-                if (operation.Instance is ILocalReferenceOperation scoped)
-                {
-                    _scoped[scoped.Local] = true;
-                }
-            }
-            else if (WholeCaptureAssertions.Contains(method.Name)
+            if (WholeCaptureAssertions.Contains(method.Name)
                 && TracingSymbols.Is(method.ContainingType, symbols.SpanCaptureAssertions)
-                && AssertThatOf(operation) is { } that
-                && TracingSymbols.SkipConversions(TracingSymbols.Argument(that, 0).Value) is ILocalReferenceOperation local)
+                && AssertThatOf(operation) is { } that)
             {
-                _assertions[that] = local.Local;
+                var value = TracingSymbols.Argument(that, 0).Value;
+                if (TracingSymbols.SkipConversions(value) is ILocalReferenceOperation local)
+                {
+                    _reads[value.Syntax] = local.Local;
+                }
             }
 
             return null;
         }
 
-        /// <summary>Reports each <c>Assert.That</c> on a capture that is created unscoped and never scoped, in source
-        /// order.</summary>
-        /// <param name="context">The context of the member's end.</param>
-        public void Report(OperationBlockAnalysisContext context)
+        /// <summary>Records what a reference to a capture local does with it: a read of the whole capture, a scope or a
+        /// use the analyzer cannot follow.</summary>
+        /// <param name="operation">The reference.</param>
+        /// <param name="argument">Not used.</param>
+        /// <returns><see langword="null"/>.</returns>
+        public override object? VisitLocalReference(ILocalReferenceOperation operation, object? argument)
         {
-            foreach (var pair in _assertions.OrderBy(static pair => pair.Key.Syntax.SpanStart))
+            if (TracingSymbols.Is(operation.Local.Type, symbols.SpanCapture))
             {
-                if (_unscoped.TryGetValue(pair.Value, out var creation) && !_scoped.ContainsKey(pair.Value))
+                switch (UseOf(operation))
                 {
-                    IEnumerable<Location> creationLocation = [creation.Syntax.GetLocation()];
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        TracingDiagnostics.UnscopedCapture,
-                        TracingSymbols.Argument(pair.Key, 0).Value.Syntax.GetLocation(),
-                        creationLocation,
-                        pair.Value.Name));
+                    case Use.WholeCaptureRead:
+                        _reads[operation.Syntax] = operation.Local;
+                        break;
+                    case Use.LeftAlone:
+                        _leftAlone[operation.Local] = true;
+                        break;
                 }
             }
+
+            return null;
+        }
+
+        /// <summary>Reports each read of a capture that is created unscoped and never scoped or handed on, in source
+        /// order, when TUnit may run the member in parallel.</summary>
+        /// <param name="context">The context of the member's end.</param>
+        /// <param name="parallelism">The parallel constraints of the compilation's tests.</param>
+        /// <param name="test">The test method.</param>
+        public void Report(OperationBlockAnalysisContext context, TestParallelism parallelism, IMethodSymbol test)
+        {
+            var reported = _reads
+                .Where(pair => _unscoped.ContainsKey(pair.Value) && !_leftAlone.ContainsKey(pair.Value))
+                .OrderBy(static pair => pair.Key.SpanStart)
+                .ToList();
+            if (reported.Count is 0 || !parallelism.MayRunInParallel(test))
+            {
+                return;
+            }
+
+            foreach (var pair in reported)
+            {
+                IEnumerable<Location> creationLocation = [_unscoped[pair.Value].Syntax.GetLocation()];
+                context.ReportDiagnostic(Diagnostic.Create(TracingDiagnostics.UnscopedCapture, pair.Key.GetLocation(), creationLocation, pair.Value.Name));
+            }
+        }
+
+        /// <summary>Classifies a reference to a capture by the operation that uses it, past the conversions around it. A
+        /// value whose parent is an invocation or a property reference is its instance: the arguments are wrapped in
+        /// argument operations.</summary>
+        /// <param name="reference">The reference.</param>
+        /// <returns>The use.</returns>
+        private Use UseOf(ILocalReferenceOperation reference)
+        {
+            IOperation value = reference;
+            while (value.Parent is IConversionOperation conversion)
+            {
+                value = conversion;
+            }
+
+            return value.Parent switch
+            {
+                IInvocationOperation call => UseOfMember(call.TargetMethod),
+                IPropertyReferenceOperation property => UseOfMember(property.Property),
+                IArgumentOperation { Parent: IInvocationOperation call } when TracingSymbols.IsLibraryMethod(call.TargetMethod)
+                    => TracingSymbols.Is(call.TargetMethod.ContainingType, symbols.SpanTreeRenderer) ? Use.WholeCaptureRead : Use.Other,
+                _ => Use.LeftAlone,
+            };
+        }
+
+        /// <summary>Classifies a member of the capture that the code uses.</summary>
+        /// <param name="member">The method or property.</param>
+        /// <returns><see cref="Use.LeftAlone"/> for <c>InCurrentTrace</c>, <see cref="Use.WholeCaptureRead"/> for
+        /// <c>Captured</c> and <c>FindByOperationName</c>, <see cref="Use.Other"/> for the rest.</returns>
+        private static Use UseOfMember(ISymbol member)
+        {
+            if (string.Equals(member.Name, "InCurrentTrace", StringComparison.Ordinal))
+            {
+                return Use.LeftAlone;
+            }
+
+            return WholeCaptureMembers.Contains(member.Name) ? Use.WholeCaptureRead : Use.Other;
         }
 
         /// <summary>Walks an assertion chain down to the <c>Assert.That</c> it starts with: through the receivers of the

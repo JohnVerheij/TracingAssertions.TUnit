@@ -14,14 +14,14 @@ namespace TracingAssertions.Analyzers;
 
 /// <summary>
 /// Reports <c>TRACEA001</c> (info) for two adjacent statements of a block or a switch section, in either order, with
-/// nothing but white space between them, on the same span expression <c>S</c>:
-/// <c>await Assert.That(S).HasStatus(ActivityStatusCode.Error);</c> and
+/// nothing but white space inside them and between them (no comment or directive), on the same span expression
+/// <c>S</c>: <c>await Assert.That(S).HasStatus(ActivityStatusCode.Error);</c> and
 /// <c>await Assert.That(S.StatusDescription).IsEqualTo(d);</c> (also <c>S!.StatusDescription</c> and
 /// <c>S?.StatusDescription</c>), where nothing is chained after either assertion, <c>d</c> is a single positional string
-/// argument that is not <see langword="null"/>, and <c>S</c> is free of side effects: a local, a parameter,
-/// <see langword="this"/>, or a field or property (not an indexer) of one of those or of a type. The two <c>S</c> are
-/// compared as syntax, without the parentheses and <c>!</c> around them. Its code fix makes them one
-/// <c>await Assert.That(S).HasErrorStatus(d);</c>.
+/// argument known not to be <see langword="null"/> (see <see cref="IsNotNullString"/>), and <c>S</c> is free of side
+/// effects: a local, a parameter, <see langword="this"/>, or a field or property (not an indexer) of one of those or of
+/// a type. The two <c>S</c> are compared as syntax, without the parentheses and <c>!</c> around them. Its code fix makes
+/// them one <c>await Assert.That(S).HasErrorStatus(d);</c>.
 /// </summary>
 /// <remarks>The diagnostic covers both statements. Its additional locations, in this order, are the <c>HasStatus</c>
 /// statement, the <c>IsEqualTo</c> statement, the name <c>HasStatus</c>, the argument list of <c>HasStatus</c> and the
@@ -82,13 +82,28 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         public ArgumentListSyntax Arguments { get; } = arguments;
 
         /// <summary>Whether this step and <paramref name="next"/>, the statement right after it, are the two steps of one
-        /// check: one of each kind, on the same span, with nothing but white space between them.</summary>
+        /// check: one of each kind, on the same span, with nothing but white space inside them and between them.</summary>
         /// <param name="next">The step of the next statement.</param>
         /// <returns>Whether they make a pair.</returns>
         public bool PairsWith(Step next)
             => IsStatus != next.IsStatus
                 && SyntaxFactory.AreEquivalent(Span, next.Span)
-                && Statement.GetTrailingTrivia().Concat(next.Statement.GetLeadingTrivia()).All(static trivia => trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+                && HasOnlyWhiteSpace(Statement, next.Statement);
+
+        /// <summary>Whether the trivia from the start of <paramref name="first"/> to the end of <paramref name="last"/> is
+        /// all white space and line breaks: no comment or directive inside either statement or between them, which the
+        /// merged statement would lose. The leading trivia of the first and the trailing trivia of the last are outside
+        /// that range; the fix keeps them.</summary>
+        /// <param name="first">The first statement.</param>
+        /// <param name="last">The statement right after it.</param>
+        /// <returns>Whether nothing but white space is there.</returns>
+        private static bool HasOnlyWhiteSpace(StatementSyntax first, StatementSyntax last)
+        {
+            var range = TextSpan.FromBounds(first.SpanStart, last.Span.End);
+            return first.DescendantTrivia().Concat(last.DescendantTrivia())
+                .Where(trivia => range.Contains(trivia.Span))
+                .All(static trivia => trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+        }
     }
 
     /// <summary>Reports each pair of adjacent statements that check an error status in two steps. A statement is in one
@@ -193,8 +208,9 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
                 : null;
 
     /// <summary>Gets the span <c>S</c> of <c>Assert.That(S.StatusDescription).IsEqualTo(d)</c>, also with <c>S!</c> or
-    /// <c>S?.</c>: TUnit's <c>IsEqualTo</c> with one positional argument, a string that is not <see langword="null"/>, as
-    /// <c>HasErrorStatus</c> takes. TUnit compares strings ordinally by default, as <c>HasErrorStatus</c> does.</summary>
+    /// <c>S?.</c>: TUnit's <c>IsEqualTo</c> with one positional argument, a string known not to be
+    /// <see langword="null"/>, as <c>HasErrorStatus</c> takes. TUnit compares strings ordinally by default, as
+    /// <c>HasErrorStatus</c> does.</summary>
     /// <param name="call">The <c>IsEqualTo</c> call.</param>
     /// <param name="value">The value given to <c>Assert.That</c>, after conversions.</param>
     /// <param name="arguments">The argument list of the call.</param>
@@ -209,19 +225,32 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         SemanticModel model,
         TracingSymbols symbols,
         CancellationToken cancellationToken)
-        => TracingSymbols.IsTUnitAssertion(call.TargetMethod) && IsOneNotNullString(arguments, model, cancellationToken)
+        => TracingSymbols.IsTUnitAssertion(call.TargetMethod) && IsOneNotNullString(call, arguments, model, symbols, cancellationToken)
             ? DescribedSpan(value, symbols)
             : null;
 
-    /// <summary>Whether an argument list holds one positional argument that is a string not <see langword="null"/>.</summary>
+    /// <summary>Whether the argument list of an <c>IsEqualTo</c> call holds one positional argument that is a string
+    /// known not to be <see langword="null"/>.</summary>
+    /// <param name="call">The call. Its argument written in the list is the one whose value is written inside that
+    /// argument; the others are the receiver and the caller-expression argument the compiler supplies, whose values span
+    /// more. The argument's own syntax does not tell: with <c>expected!</c> it is the name, not the argument.</param>
     /// <param name="arguments">The argument list.</param>
     /// <param name="model">The semantic model of its tree.</param>
+    /// <param name="symbols">The symbols of the compilation.</param>
     /// <param name="cancellationToken">The analysis's token.</param>
     /// <returns>Whether it does.</returns>
-    private static bool IsOneNotNullString(ArgumentListSyntax arguments, SemanticModel model, CancellationToken cancellationToken)
+    private static bool IsOneNotNullString(
+        IInvocationOperation call,
+        ArgumentListSyntax arguments,
+        SemanticModel model,
+        TracingSymbols symbols,
+        CancellationToken cancellationToken)
         => arguments.Arguments.Count is 1
             && arguments.Arguments[0].NameColon is null
-            && IsNotNullString(model.GetTypeInfo(arguments.Arguments[0].Expression, cancellationToken));
+            && IsNotNullString(
+                call.Arguments.First(argument => arguments.Arguments[0].Span.Contains(argument.Value.Syntax.Span)).Value,
+                model.GetTypeInfo(arguments.Arguments[0].Expression, cancellationToken),
+                symbols);
 
     /// <summary>Gets the span whose <c>StatusDescription</c> <paramref name="value"/> reads: <c>S.StatusDescription</c>,
     /// <c>S!.StatusDescription</c> or <c>S?.StatusDescription</c>.</summary>
@@ -235,12 +264,36 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         _ => null,
     };
 
-    /// <summary>Whether an expression is a string that is not <see langword="null"/>: a <see langword="null"/> argument
-    /// passes <c>IsEqualTo</c> on a span without a description and throws in <c>HasErrorStatus</c>.</summary>
-    /// <param name="type">The type information of the expression.</param>
-    /// <returns>Whether it is a string the nullable analysis does not see as maybe <see langword="null"/>.</returns>
-    private static bool IsNotNullString(TypeInfo type)
-        => type.Type is { SpecialType: SpecialType.System_String } && type.Nullability.FlowState is not NullableFlowState.MaybeNull;
+    /// <summary>
+    /// Whether the expected description is a string known not to be <see langword="null"/>: a <see langword="null"/>
+    /// argument passes <c>IsEqualTo</c> on a span without a description and throws in <c>HasErrorStatus</c>. Known means
+    /// a constant that is not <see langword="null"/>, or a value whose nullable flow state is not-null. With nullable
+    /// reference types off the state is none, which proves nothing. A parameter of a test is known only when every row
+    /// of the test gives it a string (see <see cref="TracingSymbols.IsAlwaysGivenAString"/>): its declared type says
+    /// nothing of what the data sources pass (<c>[Arguments(null)]</c> fills a <see langword="string"/> parameter with
+    /// <see langword="null"/>), and it must not be maybe <see langword="null"/> either, or the merged call would warn.
+    /// </summary>
+    /// <param name="expected">The operation of the argument.</param>
+    /// <param name="type">The type information of the argument, with its flow state.</param>
+    /// <param name="symbols">The symbols of the compilation.</param>
+    /// <returns>Whether it is a string known not to be <see langword="null"/>.</returns>
+    private static bool IsNotNullString(IOperation expected, TypeInfo type, TracingSymbols symbols)
+    {
+        if (type.Type is not { SpecialType: SpecialType.System_String })
+        {
+            return false;
+        }
+
+        if (expected.ConstantValue.HasValue)
+        {
+            return expected.ConstantValue.Value is not null;
+        }
+
+        var state = type.Nullability.FlowState;
+        return TracingSymbols.SkipConversions(expected) is IParameterReferenceOperation reference && symbols.IsTest(reference.Parameter.ContainingSymbol)
+            ? state is not NullableFlowState.MaybeNull && symbols.IsAlwaysGivenAString(reference.Parameter)
+            : state is NullableFlowState.NotNull;
+    }
 
     /// <summary>Whether reading <paramref name="operation"/> twice gives the same value without side effects: a local, a
     /// parameter, <see langword="this"/>, or a chain of fields and properties (not indexers) on one of those or on a

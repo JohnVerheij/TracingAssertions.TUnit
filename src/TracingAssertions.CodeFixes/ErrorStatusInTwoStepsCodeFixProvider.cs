@@ -17,7 +17,8 @@ namespace TracingAssertions.CodeFixes;
 /// Fixes <c>TRACEA001</c>: the two statements become one <c>await Assert.That(S).HasErrorStatus(d);</c>, built from the
 /// <c>HasStatus</c> statement with the name <c>HasErrorStatus</c> (any type arguments kept) and the argument list of the
 /// <c>IsEqualTo</c>, in the place of the first of the two statements, with that statement's leading trivia and the last
-/// one's trailing trivia. Nothing but white space is between them (the analyzer checks), so no comment is lost.
+/// one's trailing trivia. Nothing but white space is inside the two statements or between them (the analyzer checks),
+/// so no comment or directive is lost.
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(ErrorStatusInTwoStepsCodeFixProvider))]
 [Shared]

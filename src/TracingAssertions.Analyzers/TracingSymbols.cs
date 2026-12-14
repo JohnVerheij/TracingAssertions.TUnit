@@ -19,19 +19,32 @@ internal sealed class TracingSymbols
     /// <summary>The assembly that declares TUnit's own assertions, <c>IsEqualTo</c> among them.</summary>
     private const string TUnitAssertionsAssembly = "TUnit.Assertions";
 
+    /// <summary>The assemblies whose methods never scope a capture they are given: TUnit's assertions and the two
+    /// assemblies of TracingAssertions. Only the capture's own <c>InCurrentTrace()</c> scopes it.</summary>
+    private static readonly ImmutableHashSet<string> LibraryAssemblies =
+        ImmutableHashSet.Create(StringComparer.Ordinal, TUnitAssertionsAssembly, "TracingAssertions", AdapterAssembly);
+
+    /// <summary>The compilation, which classifies the conversion from an attribute's class to
+    /// <see cref="DataSourceAttribute"/>.</summary>
+    private readonly Compilation _compilation;
+
     /// <summary>Resolves the symbols of <paramref name="compilation"/>.</summary>
     /// <param name="compilation">The compilation being analyzed.</param>
     private TracingSymbols(Compilation compilation)
     {
+        _compilation = compilation;
         Assert = compilation.GetTypeByMetadataName("TUnit.Assertions.Assert");
         SpanAssertions = AdapterType(compilation, "TUnit.Assertions.Extensions.SpanAssertions");
         SpanCaptureAssertions = AdapterType(compilation, "TUnit.Assertions.Extensions.SpanCaptureAssertions");
         SpanCapture = compilation.GetTypeByMetadataName("TracingAssertions.SpanCapture");
+        SpanTreeRenderer = compilation.GetTypeByMetadataName("TracingAssertions.SpanTreeRenderer");
+        ActivitySamplingResult = compilation.GetTypeByMetadataName("System.Diagnostics.ActivitySamplingResult");
         StatusDescription = Member(compilation.GetTypeByMetadataName("System.Diagnostics.Activity"), "StatusDescription");
         BaseTestAttribute = compilation.GetTypeByMetadataName("TUnit.Core.BaseTestAttribute");
         NotInParallelAttribute = compilation.GetTypeByMetadataName("TUnit.Core.NotInParallelAttribute");
-        ParallelGroupAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ParallelGroupAttribute");
-        ParallelLimiterAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ParallelLimiterAttribute`1");
+        InheritsTestsAttribute = compilation.GetTypeByMetadataName("TUnit.Core.InheritsTestsAttribute");
+        ArgumentsAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ArgumentsAttribute");
+        DataSourceAttribute = compilation.GetTypeByMetadataName("TUnit.Core.IDataSourceAttribute");
     }
 
     /// <summary>Gets TUnit's <c>Assert</c>.</summary>
@@ -48,6 +61,14 @@ internal sealed class TracingSymbols
     /// <summary>Gets <c>TracingAssertions.SpanCapture</c>.</summary>
     public INamedTypeSymbol? SpanCapture { get; }
 
+    /// <summary>Gets <c>TracingAssertions.SpanTreeRenderer</c>, whose <c>Render(capture)</c> prints every span of a
+    /// capture.</summary>
+    public INamedTypeSymbol? SpanTreeRenderer { get; }
+
+    /// <summary>Gets <c>System.Diagnostics.ActivitySamplingResult</c>, which the sampling overloads of
+    /// <c>SpanCapture.ForSource</c> and <c>ForSources</c> take.</summary>
+    public INamedTypeSymbol? ActivitySamplingResult { get; }
+
     /// <summary>Gets the property <c>Activity.StatusDescription</c>.</summary>
     public ISymbol? StatusDescription { get; }
 
@@ -57,11 +78,14 @@ internal sealed class TracingSymbols
     /// <summary>Gets TUnit's <c>NotInParallelAttribute</c>.</summary>
     public INamedTypeSymbol? NotInParallelAttribute { get; }
 
-    /// <summary>Gets TUnit's <c>ParallelGroupAttribute</c>.</summary>
-    public INamedTypeSymbol? ParallelGroupAttribute { get; }
+    /// <summary>Gets TUnit's <c>InheritsTestsAttribute</c>, with which a class runs the tests of its base classes.</summary>
+    public INamedTypeSymbol? InheritsTestsAttribute { get; }
 
-    /// <summary>Gets TUnit's generic <c>ParallelLimiterAttribute&lt;TParallelLimit&gt;</c>.</summary>
-    public INamedTypeSymbol? ParallelLimiterAttribute { get; }
+    /// <summary>Gets TUnit's <c>ArgumentsAttribute</c>, the data source that gives a test its arguments inline.</summary>
+    public INamedTypeSymbol? ArgumentsAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>IDataSourceAttribute</c>, which every data source of a test implements.</summary>
+    public INamedTypeSymbol? DataSourceAttribute { get; }
 
     /// <summary>Resolves the symbols of <paramref name="compilation"/>.</summary>
     /// <param name="compilation">The compilation being analyzed.</param>
@@ -130,54 +154,61 @@ internal sealed class TracingSymbols
     public static bool IsTUnitAssertion(IMethodSymbol method)
         => string.Equals(method.ContainingAssembly.Name, TUnitAssertionsAssembly, StringComparison.Ordinal);
 
-    /// <summary>
-    /// Whether TUnit may run <paramref name="method"/> in parallel with every other test: it is a test (an attribute
-    /// derived from <c>BaseTestAttribute</c>, such as <c>[Test]</c>), and no <c>[NotInParallel]</c>, <c>[ParallelGroup]</c>
-    /// or <c>[ParallelLimiter]</c> is on it, or on a class that contains it or a base class of one, as TUnit reads class
-    /// attributes from the base classes too. The assembly's attributes are checked once, with
-    /// <see cref="LimitsParallelism"/>.
-    /// </summary>
+    /// <summary>Whether <paramref name="method"/> is declared by TUnit's assertions or by TracingAssertions, whose
+    /// methods read a capture they are given but never scope it.</summary>
     /// <param name="method">The method.</param>
-    /// <returns>Whether the method is a test TUnit may run in parallel with the others.</returns>
-    public bool MayRunInParallel(IMethodSymbol method)
+    /// <returns>Whether one of the libraries declares it.</returns>
+    public static bool IsLibraryMethod(IMethodSymbol method) => LibraryAssemblies.Contains(method.ContainingAssembly.Name);
+
+    /// <summary>Whether <paramref name="symbol"/> is a TUnit test: it carries an attribute derived from
+    /// <c>BaseTestAttribute</c>, such as <c>[Test]</c>.</summary>
+    /// <param name="symbol">The method, or another symbol, which is never a test.</param>
+    /// <returns>Whether it is a test.</returns>
+    public bool IsTest(ISymbol symbol)
+        => symbol.GetAttributes().Any(attribute => DerivesFrom(attribute.AttributeClass, BaseTestAttribute));
+
+    /// <summary>Whether one of <paramref name="attributes"/> is TUnit's <c>[NotInParallel]</c> (with constraint keys or
+    /// without) or an attribute derived from it.</summary>
+    /// <param name="attributes">The attributes of a method, a type or the assembly.</param>
+    /// <returns>Whether one of them is <c>[NotInParallel]</c>.</returns>
+    public bool HasNotInParallel(ImmutableArray<AttributeData> attributes)
+        => attributes.Any(attribute => DerivesFrom(attribute.AttributeClass, NotInParallelAttribute));
+
+    /// <summary>
+    /// Whether the data sources of the test that declares <paramref name="parameter"/> always give it a string: the
+    /// test has at least one data source, every data source is an <c>[Arguments]</c> (any other one, such as
+    /// <c>[MethodDataSource]</c>, cannot be read), and each of them holds a string constant, not
+    /// <see langword="null"/>, at the position of the parameter. TUnit gives the values of a row to the parameters by
+    /// position; only a trailing array parameter collects the rest, and a string parameter is not one.
+    /// </summary>
+    /// <param name="parameter">A parameter of a test.</param>
+    /// <returns>Whether every row of the test gives it a string that is not <see langword="null"/>.</returns>
+    public bool IsAlwaysGivenAString(IParameterSymbol parameter)
     {
-        var attributes = method.GetAttributes();
-        if (!attributes.Any(attribute => DerivesFrom(attribute.AttributeClass, BaseTestAttribute)) || LimitsParallelism(attributes))
-        {
-            return false;
-        }
-
-        for (var container = method.ContainingType; container is not null; container = container.ContainingType)
-        {
-            for (var type = container; type is not null; type = type.BaseType)
-            {
-                if (LimitsParallelism(type.GetAttributes()))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
+        var sources = parameter.ContainingSymbol.GetAttributes()
+            .Where(attribute => _compilation.HasImplicitConversion(attribute.AttributeClass, DataSourceAttribute))
+            .ToList();
+        return sources.Count > 0
+            && sources.TrueForAll(source => Is(source.AttributeClass, ArgumentsAttribute) && GivesAString(source, parameter.Ordinal));
     }
 
-    /// <summary>Whether one of <paramref name="attributes"/> takes a test out of the general parallel run:
-    /// <c>[NotInParallel]</c> (with constraint keys or without), <c>[ParallelGroup]</c> or <c>[ParallelLimiter]</c>, or an
-    /// attribute derived from one of them.</summary>
-    /// <param name="attributes">The attributes of a method, a type or the assembly.</param>
-    /// <returns>Whether one of them limits the parallelism.</returns>
-    public bool LimitsParallelism(ImmutableArray<AttributeData> attributes)
-        => attributes.Any(attribute => DerivesFrom(attribute.AttributeClass, NotInParallelAttribute)
-            || DerivesFrom(attribute.AttributeClass, ParallelGroupAttribute)
-            || DerivesFrom(attribute.AttributeClass, ParallelLimiterAttribute));
+    /// <summary>Whether an <c>[Arguments(...)]</c> holds a string constant, not <see langword="null"/>, at
+    /// <paramref name="ordinal"/>. Its one constructor parameter is an array (<c>params object?[]?</c>):
+    /// <c>[Arguments(null)]</c> passes a <see langword="null"/> array, and code that does not compile holds no array.</summary>
+    /// <param name="arguments">The attribute.</param>
+    /// <param name="ordinal">The position of the parameter.</param>
+    /// <returns>Whether it gives the parameter a string.</returns>
+    private static bool GivesAString(AttributeData arguments, int ordinal)
+        => arguments.ConstructorArguments.FirstOrDefault() is { Kind: TypedConstantKind.Array, IsNull: false } values
+            && ordinal < values.Values.Length
+            && values.Values[ordinal].Value is string;
 
     /// <summary>Whether <paramref name="type"/> is <paramref name="baseType"/> or derives from it. A constructed generic
-    /// type counts as its definition, so <c>ParallelLimiterAttribute&lt;Limit&gt;</c> is
-    /// <c>ParallelLimiterAttribute&lt;TParallelLimit&gt;</c>.</summary>
+    /// type counts as its definition.</summary>
     /// <param name="type">The type, or <see langword="null"/>.</param>
     /// <param name="baseType">The base type; <see langword="null"/> matches nothing.</param>
     /// <returns>Whether the type is or derives from the base type.</returns>
-    private static bool DerivesFrom(INamedTypeSymbol? type, INamedTypeSymbol? baseType)
+    public static bool DerivesFrom(INamedTypeSymbol? type, INamedTypeSymbol? baseType)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {

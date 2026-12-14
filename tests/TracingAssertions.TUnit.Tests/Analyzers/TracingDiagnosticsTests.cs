@@ -93,8 +93,14 @@ internal sealed class TracingDiagnosticsTests
             await Assert.That(symbols.SpanCaptureAssertions).IsNull();
             await Assert.That(symbols.SpanCapture).IsNull();
             await Assert.That(symbols.StatusDescription).IsNull();
+            await Assert.That(symbols.SpanTreeRenderer).IsNull();
+            await Assert.That(symbols.ActivitySamplingResult).IsNull();
             await Assert.That(symbols.BaseTestAttribute).IsNull();
-            await Assert.That(symbols.LimitsParallelism(ImmutableArray<Microsoft.CodeAnalysis.AttributeData>.Empty)).IsFalse();
+            await Assert.That(symbols.NotInParallelAttribute).IsNull();
+            await Assert.That(symbols.InheritsTestsAttribute).IsNull();
+            await Assert.That(symbols.ArgumentsAttribute).IsNull();
+            await Assert.That(symbols.DataSourceAttribute).IsNull();
+            await Assert.That(symbols.HasNotInParallel(ImmutableArray<Microsoft.CodeAnalysis.AttributeData>.Empty)).IsFalse();
         }
     }
 
@@ -113,9 +119,12 @@ internal sealed class TracingDiagnosticsTests
             await Assert.That(symbols.SpanCapture?.ToDisplayString()).IsEqualTo("TracingAssertions.SpanCapture");
             await Assert.That(symbols.StatusDescription?.ToDisplayString()).IsEqualTo("System.Diagnostics.Activity.StatusDescription");
             await Assert.That(symbols.BaseTestAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.BaseTestAttribute");
+            await Assert.That(symbols.SpanTreeRenderer?.ToDisplayString()).IsEqualTo("TracingAssertions.SpanTreeRenderer");
+            await Assert.That(symbols.ActivitySamplingResult?.ToDisplayString()).IsEqualTo("System.Diagnostics.ActivitySamplingResult");
             await Assert.That(symbols.NotInParallelAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.NotInParallelAttribute");
-            await Assert.That(symbols.ParallelGroupAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.ParallelGroupAttribute");
-            await Assert.That(symbols.ParallelLimiterAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.ParallelLimiterAttribute<TParallelLimit>");
+            await Assert.That(symbols.InheritsTestsAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.InheritsTestsAttribute");
+            await Assert.That(symbols.ArgumentsAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.ArgumentsAttribute");
+            await Assert.That(symbols.DataSourceAttribute?.ToDisplayString()).IsEqualTo("TUnit.Core.IDataSourceAttribute");
         }
     }
 

@@ -29,15 +29,16 @@ internal static class TracingDiagnostics
         description: "HasErrorStatus(description) asserts the status Error and the status description in one statement, and its failure names the status and the description the span had. HasStatus(ActivityStatusCode.Error) next to an IsEqualTo on StatusDescription asserts the same in two steps.",
         helpLinkUri: HelpLinkBase + "tracea001");
 
-    /// <summary><c>HasSpan</c>, <c>HasNoSpan</c> or <c>HasSpanCount</c> on a capture that is not scoped to the test's
-    /// trace, in a test that TUnit may run in parallel with other tests.</summary>
+    /// <summary>A read of the whole capture (<c>HasSpan</c>, <c>HasNoSpan</c>, <c>HasSpanCount</c>, <c>Captured</c>,
+    /// <c>FindByOperationName</c> or <c>SpanTreeRenderer.Render</c>) on a capture that is not scoped to the test's trace,
+    /// in a test that TUnit may run in parallel with other tests.</summary>
     internal static readonly DiagnosticDescriptor UnscopedCapture = new(
         id: UnscopedCaptureId,
-        title: "Whole capture asserted in a test that may run in parallel",
-        messageFormat: "The capture '{0}' is not scoped to the test's trace, so this assertion also sees the spans that tests running in parallel emit on its sources: create it with InCurrentTrace()",
+        title: "Whole capture read in a test that may run in parallel",
+        messageFormat: "The capture '{0}' is not scoped to the test's trace, so this read of the whole capture also sees the spans that tests running in parallel emit on its sources: create it with InCurrentTrace()",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "A SpanCapture listens process-wide: until it is scoped, it collects the spans of every trace on its sources, those of tests running at the same time included, so HasSpan, HasNoSpan and HasSpanCount over the whole capture can pass or fail because of another test. InCurrentTrace() keeps only the spans of the current trace: the trace of the activity that is current when it is called (inside a TUnit test, the test's own while TUnit's HTML report is on), or of a root activity that the capture starts when none is. The analyzer cannot see whether other tests emit on the same sources, so the rule is information.",
+        description: "A SpanCapture listens process-wide: until it is scoped, it collects the spans of every trace on its sources, those of tests running at the same time included, so HasSpan, HasNoSpan, HasSpanCount, Captured, FindByOperationName and SpanTreeRenderer.Render over the whole capture can pass, fail or return a span because of another test. InCurrentTrace() keeps only the spans of the current trace: the trace of the activity that is current when it is called (inside a TUnit test, the test's own while TUnit's HTML report is on), or of a root activity that the capture starts when none is. The analyzer cannot see whether other tests emit on the same sources, or whether the test works outside its own trace on purpose, so the rule is information.",
         helpLinkUri: HelpLinkBase + "tracea002");
 }
