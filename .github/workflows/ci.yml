@@ -23,6 +23,10 @@ jobs:
     uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@2a1a22eff0d6f9549fa95f815590be0127f7b088 # v1.10.0
     with:
       package: TracingAssertions
+      # The analyzers and their code fixes ship in the adapter package, packed by path from their own builds.
+      expected-package-files: |
+        analyzers/dotnet/cs/TracingAssertions.Analyzers.dll
+        analyzers/dotnet/cs/TracingAssertions.CodeFixes.dll
       readme-samples: enforce
     permissions:
       contents: read

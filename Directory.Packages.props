@@ -12,6 +12,11 @@
          (sibling family package) for PublicApi snapshot pinning; that's a test-time dependency,
          never a runtime dependency. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" />
+    <!-- Roslyn for the analyzer tests, which compile snippets, run the analyzers on them and apply the code fixes in a
+         workspace. The analyzer and code-fix projects override it with the version the oldest supported SDK's compiler
+         loads. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
     <PackageVersion Include="Microsoft.Sbom.Targets" Version="4.1.13" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
     <PackageVersion Include="PublicApiGenerator" Version="11.5.4" />

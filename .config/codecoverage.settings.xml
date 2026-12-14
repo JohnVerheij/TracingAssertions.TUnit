@@ -14,8 +14,9 @@
   instrument on Linux runners. It runs, finds nothing in scope, and emits
   an empty 178-byte cobertura stub (line-rate of 1, empty packages element).
   With the include pattern below, instrumentation correctly targets
-  TracingAssertions.dll and TracingAssertions.TUnit.dll on every platform,
-  and Codecov can process the resulting report.
+  TracingAssertions.dll, TracingAssertions.TUnit.dll and the analyzer and
+  code-fix assemblies on every platform, and Codecov can process the
+  resulting report.
 
   See:
     learn.microsoft.com/en-us/dotnet/core/testing/microsoft-testing-platform-extensions-code-coverage
@@ -28,6 +29,8 @@
     <ModulePaths>
       <Include>
         <ModulePath>.*TracingAssertions\.dll$</ModulePath>
+        <ModulePath>.*TracingAssertions\.Analyzers\.dll$</ModulePath>
+        <ModulePath>.*TracingAssertions\.CodeFixes\.dll$</ModulePath>
         <ModulePath>.*TracingAssertions\.TUnit\.dll$</ModulePath>
       </Include>
     </ModulePaths>

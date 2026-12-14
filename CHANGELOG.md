@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14: the first analyzers, with code fixes
+
+### Added
+
+- **Analyzers for test code**, shipped in the TracingAssertions.TUnit package (a project that references only the `TracingAssertions` core gets none), each with a code fix. Both rules are information: suggestions in the IDE, not in build output. A project that raises every analyzer diagnostic to a warning (`dotnet_analyzer_diagnostic.severity = warning`) with `TreatWarningsAsErrors` fails on them until they are fixed or set back in `.editorconfig` (`dotnet_diagnostic.TRACEA001.severity = suggestion`, the same for `TRACEA002`). Each diagnostic links to its README section.
+- **`TRACEA001`** (info): `await Assert.That(S).HasStatus(ActivityStatusCode.Error);` and `await Assert.That(S.StatusDescription).IsEqualTo(d);` (also `S!.` and `S?.`) next to each other, in either order, with nothing but white space between them, on the same span `S`: a local, a parameter, `this`, or a field or property (not an indexer) of one of those or of a type, written the same way in both. `d` is the one positional argument, a string the nullable analysis does not see as possibly `null`, and nothing is chained after either assertion. The code fix makes them one `await Assert.That(S).HasErrorStatus(d);`, in the place of the first statement, with the first statement's leading trivia and the last one's trailing trivia.
+- **`TRACEA002`** (info): `HasSpan`, `HasNoSpan` or `HasSpanCount` on `Assert.That(capture)` (also after `.And` or `.Or`, once per `Assert.That`) where `capture` is a `using` local of the same method created with `SpanCapture.ForSource(...)` or `SpanCapture.ForSources(...)` and never scoped with `InCurrentTrace()`, in a TUnit test that may run in parallel with the others: no `[NotInParallel]` (with or without keys), `[ParallelGroup]` or `[ParallelLimiter<...>]` on the method, its class, a class around it, a base class of one, or the assembly. The capture then also holds the spans that tests running at the same time emit on its sources. The code fix appends `.InCurrentTrace()` to the `ForSource` or `ForSources` call that creates the capture, so every assertion on it keeps only the test's trace.
+
+### Changed
+
+- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.90.2 to 1.92.1.
+- **README: Analyzers** describes each rule, what it leaves alone, its code fix, and how to change its severity in `.editorconfig`; **Parallel tests** points to `TRACEA002`.
+
 ## [0.5.0] - 2026-12-02: a capture scoped to the test's trace, HasErrorStatus
 
 ### Added
@@ -161,7 +174,8 @@ but real surface. The fuller span-query surface and the broader fluent assertion
   `[GenerateAssertion]` source generator, usable as `await Assert.That(span).HasOperationName("...")`.
 - Both packages are AOT-compatible and trimmable, with no runtime reflection in the assertion path.
 
-[unreleased]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.5.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/JohnVerheij/TracingAssertions.TUnit/compare/v0.2.1...v0.3.0
