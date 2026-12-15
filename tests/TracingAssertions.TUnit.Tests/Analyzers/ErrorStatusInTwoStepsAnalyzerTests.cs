@@ -18,6 +18,7 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
         {
             public const string ConstantText = "constant";
             public static readonly string ReadOnlyText = "read-only";
+            public static readonly Holder Shared = new();
             public static Activity StaticSpan = new("static");
             public static Activity StaticProperty => StaticSpan;
             public static string Text => "text";
@@ -482,7 +483,7 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             """], cancellationToken);
 
     /// <summary>Reported: an expected description that reads no property: a constant (a constant field of a type, a
-    /// constant expression), a local, a parameter, and a field of <see langword="this"/>, of a type, of a local, of a
+    /// constant expression), a local, a parameter, and an instance field of <see langword="this"/>, of a local, of a
     /// parameter and of another field.</summary>
     [Test]
     public Task DescriptionsReadFromFields_AreInfo(CancellationToken cancellationToken)
@@ -517,13 +518,55 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
                     await Assert.That(span.StatusDescription).IsEqualTo(this._reason);|}
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
-                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.ReadOnlyText);|}
-                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
                     await Assert.That(span.StatusDescription).IsEqualTo(other.Field);|}
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
                     await Assert.That(span.StatusDescription).IsEqualTo(holder.Field);|}
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
                     await Assert.That(span.StatusDescription).IsEqualTo(holder.Next!.Field);|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: an expected description that reads a static field that is not a constant. Its first read can
+    /// run the static constructor or the field initializers of its type. <c>HasErrorStatus</c> evaluates the description
+    /// before it checks the status, so one that changes the span, such as one that resets its status, would turn a
+    /// passing pair into a failing assertion. Also a static field of the test class, one of the framework, and an
+    /// instance field of the object in a static field.</summary>
+    [Test]
+    public Task DescriptionsThatReadAStaticField_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + Helpers + """
+            public class Spans
+            {
+                private static readonly Activity _span = new("work");
+                private static readonly string _reason = "Payment declined";
+
+                private static class Expected
+                {
+                    public static readonly string Value;
+
+                    static Expected()
+                    {
+                        _span.SetStatus(ActivityStatusCode.Ok);
+                        Value = "boom";
+                    }
+                }
+
+                public async Task StaticConstructorResetsTheStatus()
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(Expected.Value);
+                }
+
+                public async Task StaticFields(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.ReadOnlyText);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(_reason);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(string.Empty);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.Shared.Field);
                 }
             }
             """], cancellationToken);

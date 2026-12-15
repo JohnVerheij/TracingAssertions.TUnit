@@ -19,9 +19,10 @@ namespace TracingAssertions.Analyzers;
 /// <c>await Assert.That(S.StatusDescription).IsEqualTo(d);</c> (also <c>S!.StatusDescription</c> and
 /// <c>S?.StatusDescription</c>), where nothing is chained after either assertion, each of <c>Assert.That</c>,
 /// <c>HasStatus</c> and <c>IsEqualTo</c> has one argument, <c>d</c> is a positional string argument known not to be
-/// <see langword="null"/> (see <see cref="IsNotNullString"/>) that is a constant, or a local, a parameter or a field
-/// read without a property, a call or a cast (see <see cref="IsReadOfFields"/>), and <c>S</c> is free of side effects:
-/// a local, a parameter, <see langword="this"/>, or a field or property (not an indexer) of one of those or of a type.
+/// <see langword="null"/> (see <see cref="IsNotNullString"/>) that is a constant, or a local, a parameter or an
+/// instance field read without a static field, a property, a call or a cast (see <see cref="IsReadOfInstanceFields"/>),
+/// and <c>S</c> is free of side effects: a local, a parameter, <see langword="this"/>, or a field or property (not an
+/// indexer) of one of those or of a type.
 /// A property used as the span is taken to return the same span when read twice. The two <c>S</c> are compared as
 /// syntax, without the parentheses and <c>!</c> around them. Its code fix makes them one
 /// <c>await Assert.That(S).HasErrorStatus(d);</c>.
@@ -255,10 +256,11 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// Whether the one argument of an <c>IsEqualTo</c> call is a description <c>HasErrorStatus</c> can take: positional,
-    /// a string known not to be <see langword="null"/>, and a constant or a read without a property, a call or a cast
-    /// (see <see cref="IsReadOfFields"/>). The merged statement evaluates it before it checks the status and reads the
-    /// description, where the two statements evaluate it after the first check, so a call, a getter or a conversion
-    /// operator that changes the span (one that resets its status, say) would change the result.
+    /// a string known not to be <see langword="null"/>, and a constant or a read without a static field, a property, a
+    /// call or a cast (see <see cref="IsReadOfInstanceFields"/>). The merged statement evaluates it before it checks the
+    /// status and reads the description, where the two statements evaluate it after the first check, so a call, a getter,
+    /// a conversion operator or a static constructor that changes the span (one that resets its status, say) would change
+    /// the result.
     /// </summary>
     /// <param name="call">The call. Its argument written in the list is the one whose value is written inside that
     /// argument; the others are the receiver and the caller-expression argument the compiler supplies, whose values span
@@ -281,7 +283,7 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         }
 
         var expected = call.Arguments.First(written => argument.Span.Contains(written.Value.Syntax.Span)).Value;
-        return (expected.ConstantValue.HasValue || IsReadOfFields(expected))
+        return (expected.ConstantValue.HasValue || IsReadOfInstanceFields(expected))
             && IsNotNullString(expected, model.GetTypeInfo(argument.Expression, cancellationToken), model, symbols);
     }
 
@@ -393,23 +395,18 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    /// <summary>Whether the expected description <paramref name="operation"/> is read without a property, a call or a
-    /// cast: a local, a parameter, or a chain of fields on one of those, on <see langword="this"/> or on a type. No
-    /// property, not even of the span: the merged statement evaluates the description before it checks the status, so
-    /// a getter or a conversion operator that changes the span could make a passing pair fail. A loop, not recursion,
-    /// so a long chain costs no stack.</summary>
+    /// <summary>Whether reading the expected description <paramref name="operation"/> runs no code: a local, a
+    /// parameter, or a chain of instance fields on one of those or on <see langword="this"/>. No property, not even of
+    /// the span, no cast, and no static field, whose first read can run the static constructor or the field initializers
+    /// of its type: the merged statement evaluates the description before it checks the status, so code that changes the
+    /// span there could make a passing pair fail. A loop, not recursion, so a long chain costs no stack.</summary>
     /// <param name="operation">The operation of the description.</param>
-    /// <returns>Whether it is read from fields, locals and parameters only.</returns>
-    private static bool IsReadOfFields(IOperation operation)
+    /// <returns>Whether it is read from instance fields, locals and parameters only.</returns>
+    private static bool IsReadOfInstanceFields(IOperation operation)
     {
         var current = operation;
-        while (current is IFieldReferenceOperation field)
+        while (current is IFieldReferenceOperation { Instance: { } instance })
         {
-            if (field.Instance is not { } instance)
-            {
-                return true;
-            }
-
             current = instance;
         }
 

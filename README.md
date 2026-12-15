@@ -523,11 +523,12 @@ What counts as the two steps:
   parameter's position and the test, which has a block body, never assigns the parameter (also not in a lambda or
   through `ref` or `out`), also with nullable reference types off: the parameter's type says nothing of what
   `[Arguments(null)]` or a `[MethodDataSource]` passes.
-- **A description that is read, not computed**: a constant, a local, a parameter, or a field (of `this`, of a type,
-  or of a local, a parameter or another field), with no property anywhere in it, not even one of the span, and no
-  cast. `HasErrorStatus` evaluates it before it checks the status and reads the description, where the two
-  statements evaluate it after the first check, so code that runs there and changes the span, such as a call or a
-  property getter that resets its status, could pass in two statements and fail in one.
+- **A description that is read, not computed**: a constant, a local, a parameter, or an instance field (of `this`, or
+  of a local, a parameter or another instance field), with no property anywhere in it, not even one of the span, no
+  static field that is not a constant, and no cast. `HasErrorStatus` evaluates it before it checks the status and reads
+  the description, where the two statements evaluate it after the first check, so code that runs there and changes the
+  span could pass in two statements and fail in one: a call or a property getter that resets its status, or a static
+  constructor that does, which the first read of a static field can run.
 - **One argument** to each call: a second argument of `Assert.That` or `HasStatus`, the text the failure message shows
   for the value (`Assert.That(span, "the order span")`), leaves the two statements alone.
 - **Nothing chained** after either assertion.
@@ -538,10 +539,11 @@ between the two or inside either of them, a chain (`.And.HasTag(...)`, `.Ignorin
 a description that may be `null` (a `null` constant, a value with nullable reference types off, a `string?` value, a
 parameter of a test that another data source than `[Arguments]` feeds, that an `[Arguments]` gives `null` or no
 string, or that the test assigns or has no block body to look into), a description that is computed (a call, an
-`await`, an interpolated string, a concatenation or a cast that is not a constant) or reads a property (a static
-property, `span.DisplayName`, a field of a property), and a span that a second read could change, such as
-`capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus` or `IsEqualTo`
-that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
+`await`, an interpolated string, a concatenation or a cast that is not a constant), or reads a property (a static
+property, `span.DisplayName`, a field of a property) or a static field (a `static readonly` field, `string.Empty`; a
+`const` is reported), and a span that a second read could change, such as `capture.FindByOperationName("order.place")`
+or `spans[0]`: read it into a local first. A `HasStatus` or `IsEqualTo` that is not TracingAssertions' or TUnit's, and
+an `Assert.That` that is not TUnit's, are not looked at.
 
 The fix keeps the `Assert.That(...)` of the `HasStatus` statement and its type arguments, takes the argument of the
 `IsEqualTo`, and puts the statement where the first of the two was, with the comments before the first and after the
