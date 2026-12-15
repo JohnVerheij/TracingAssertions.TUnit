@@ -513,8 +513,8 @@ What counts as the two steps:
   indexer) of one of those or of a type. The parentheses and the `!` around it do not count, and
   `span!.StatusDescription` and `span?.StatusDescription` are the description of `span`;
   `span?.Parent!.StatusDescription` is the parent's. `_span` and `this._span` are different text and do not pair.
-  Property getters count as free of side effects, as the .NET design guidelines require: the fix reads the span once,
-  where the two statements read it twice.
+  A property used as the span, such as `Activity.Current`, is taken to return the same span when read twice: the two
+  statements read it twice, the fix reads it once.
 - **The description** is the one positional argument of TUnit's `IsEqualTo`, a string known not to be `null`:
   `HasErrorStatus` throws `ArgumentNullException` on `null`, where `IsEqualTo(null)` passes on a span without a
   description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` (with
@@ -523,10 +523,11 @@ What counts as the two steps:
   parameter's position and the test, which has a block body, never assigns the parameter (also not in a lambda or
   through `ref` or `out`), also with nullable reference types off: the parameter's type says nothing of what
   `[Arguments(null)]` or a `[MethodDataSource]` passes.
-- **A description that is read, not computed**: a constant, or a local, a parameter, or a field or property as the
-  span is. `HasErrorStatus` evaluates it before it checks the status and reads the description, where the two
-  statements evaluate it after the first check, so a call that changes the span, such as one that resets its status,
-  could pass in two statements and fail in one.
+- **A description that is read, not computed**: a constant, a local, a parameter, or a field (of `this`, of a type,
+  or of a local, a parameter or another field), with no property anywhere in it, not even one of the span, and no
+  cast. `HasErrorStatus` evaluates it before it checks the status and reads the description, where the two
+  statements evaluate it after the first check, so code that runs there and changes the span, such as a call or a
+  property getter that resets its status, could pass in two statements and fail in one.
 - **One argument** to each call: a second argument of `Assert.That` or `HasStatus`, the text the failure message shows
   for the value (`Assert.That(span, "the order span")`), leaves the two statements alone.
 - **Nothing chained** after either assertion.
@@ -537,9 +538,10 @@ between the two or inside either of them, a chain (`.And.HasTag(...)`, `.Ignorin
 a description that may be `null` (a `null` constant, a value with nullable reference types off, a `string?` value, a
 parameter of a test that another data source than `[Arguments]` feeds, that an `[Arguments]` gives `null` or no
 string, or that the test assigns or has no block body to look into), a description that is computed (a call, an
-`await`, an interpolated string or a concatenation that is not a constant), and a span that a second read could
-change, such as `capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus`
-or `IsEqualTo` that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
+`await`, an interpolated string, a concatenation or a cast that is not a constant) or reads a property (a static
+property, `span.DisplayName`, a field of a property), and a span that a second read could change, such as
+`capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus` or `IsEqualTo`
+that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
 
 The fix keeps the `Assert.That(...)` of the `HasStatus` statement and its type arguments, takes the argument of the
 `IsEqualTo`, and puts the statement where the first of the two was, with the comments before the first and after the

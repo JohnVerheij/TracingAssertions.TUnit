@@ -19,10 +19,11 @@ namespace TracingAssertions.Analyzers;
 /// <c>await Assert.That(S.StatusDescription).IsEqualTo(d);</c> (also <c>S!.StatusDescription</c> and
 /// <c>S?.StatusDescription</c>), where nothing is chained after either assertion, each of <c>Assert.That</c>,
 /// <c>HasStatus</c> and <c>IsEqualTo</c> has one argument, <c>d</c> is a positional string argument known not to be
-/// <see langword="null"/> (see <see cref="IsNotNullString"/>) that is a constant or free of side effects, and <c>S</c>
-/// is free of side effects: a local, a parameter, <see langword="this"/>, or a field or property (not an indexer) of one
-/// of those or of a type. Property getters count as free of side effects, as the .NET design guidelines require. The
-/// two <c>S</c> are compared as syntax, without the parentheses and <c>!</c> around them. Its code fix makes them one
+/// <see langword="null"/> (see <see cref="IsNotNullString"/>) that is a constant, or a local, a parameter or a field
+/// read without a property, a call or a cast (see <see cref="IsReadOfFields"/>), and <c>S</c> is free of side effects:
+/// a local, a parameter, <see langword="this"/>, or a field or property (not an indexer) of one of those or of a type.
+/// A property used as the span is taken to return the same span when read twice. The two <c>S</c> are compared as
+/// syntax, without the parentheses and <c>!</c> around them. Its code fix makes them one
 /// <c>await Assert.That(S).HasErrorStatus(d);</c>.
 /// </summary>
 /// <remarks>The diagnostic covers both statements. Its additional locations, in this order, are the <c>HasStatus</c>
@@ -231,8 +232,9 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
     /// <summary>Gets the span <c>S</c> of <c>Assert.That(S.StatusDescription).IsEqualTo(d)</c>, also with <c>S!</c> or
     /// <c>S?.</c>: TUnit's <c>IsEqualTo</c> with one positional argument, a string known not to be
-    /// <see langword="null"/>, as <c>HasErrorStatus</c> takes, that is a constant or free of side effects. TUnit compares
-    /// strings ordinally by default, as <c>HasErrorStatus</c> does.</summary>
+    /// <see langword="null"/>, as <c>HasErrorStatus</c> takes, that is a constant or a read of fields (see
+    /// <see cref="IsDescription"/>). TUnit compares strings ordinally by default, as <c>HasErrorStatus</c>
+    /// does.</summary>
     /// <param name="call">The <c>IsEqualTo</c> call.</param>
     /// <param name="value">The value given to <c>Assert.That</c>, after conversions.</param>
     /// <param name="arguments">The argument list of the call.</param>
@@ -253,9 +255,10 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// Whether the one argument of an <c>IsEqualTo</c> call is a description <c>HasErrorStatus</c> can take: positional,
-    /// a string known not to be <see langword="null"/>, and a constant or free of side effects. The merged statement
-    /// evaluates it before it checks the status and reads the description, where the two statements evaluate it after
-    /// the first check, so a call that changes the span (one that resets its status, say) would change the result.
+    /// a string known not to be <see langword="null"/>, and a constant or a read without a property, a call or a cast
+    /// (see <see cref="IsReadOfFields"/>). The merged statement evaluates it before it checks the status and reads the
+    /// description, where the two statements evaluate it after the first check, so a call, a getter or a conversion
+    /// operator that changes the span (one that resets its status, say) would change the result.
     /// </summary>
     /// <param name="call">The call. Its argument written in the list is the one whose value is written inside that
     /// argument; the others are the receiver and the caller-expression argument the compiler supplies, whose values span
@@ -278,7 +281,7 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         }
 
         var expected = call.Arguments.First(written => argument.Span.Contains(written.Value.Syntax.Span)).Value;
-        return (expected.ConstantValue.HasValue || IsFreeOfSideEffects(expected))
+        return (expected.ConstantValue.HasValue || IsReadOfFields(expected))
             && IsNotNullString(expected, model.GetTypeInfo(argument.Expression, cancellationToken), model, symbols);
     }
 
@@ -355,10 +358,11 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         return flow.OfType<DataFlowAnalysis>().Any(analysis => !analysis.WrittenInside.Contains(parameter, SymbolEqualityComparer.Default));
     }
 
-    /// <summary>Whether reading <paramref name="operation"/> twice gives the same value without side effects: a local, a
-    /// parameter, <see langword="this"/>, or a chain of fields and properties (not indexers) on one of those or on a
-    /// type. Property getters count as free of side effects, as the .NET design guidelines require; proving it would
-    /// leave out nearly every span held in a property. A loop, not recursion, so a long chain costs no stack.</summary>
+    /// <summary>Whether reading the span <paramref name="operation"/> twice gives the same span without side effects:
+    /// a local, a parameter, <see langword="this"/>, or a chain of fields and properties (not indexers) on one of those
+    /// or on a type. A property used as the span is taken to return the same span when read twice: the two statements
+    /// read it twice, the merged statement once. Proving it would leave out nearly every span held in a property,
+    /// <c>Activity.Current</c> among them. A loop, not recursion, so a long chain costs no stack.</summary>
     /// <param name="operation">The operation.</param>
     /// <returns>Whether it is free of side effects.</returns>
     private static bool IsFreeOfSideEffects(IOperation operation)
@@ -387,5 +391,28 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
             current = TracingSymbols.SkipConversions(instance);
         }
+    }
+
+    /// <summary>Whether the expected description <paramref name="operation"/> is read without a property, a call or a
+    /// cast: a local, a parameter, or a chain of fields on one of those, on <see langword="this"/> or on a type. No
+    /// property, not even of the span: the merged statement evaluates the description before it checks the status, so
+    /// a getter or a conversion operator that changes the span could make a passing pair fail. A loop, not recursion,
+    /// so a long chain costs no stack.</summary>
+    /// <param name="operation">The operation of the description.</param>
+    /// <returns>Whether it is read from fields, locals and parameters only.</returns>
+    private static bool IsReadOfFields(IOperation operation)
+    {
+        var current = operation;
+        while (current is IFieldReferenceOperation field)
+        {
+            if (field.Instance is not { } instance)
+            {
+                return true;
+            }
+
+            current = instance;
+        }
+
+        return current is ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation;
     }
 }

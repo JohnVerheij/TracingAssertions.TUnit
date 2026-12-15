@@ -10,14 +10,19 @@ namespace TracingAssertions.TUnit.Tests.Analyzers;
 [Timeout(30_000)]
 internal sealed class ErrorStatusInTwoStepsAnalyzerTests
 {
-    /// <summary>The types the snippets assert on besides <c>Activity</c>: a holder of spans in fields and properties, and
-    /// a user-defined <c>That</c>, <c>HasStatus</c> and <c>IsEqualTo</c> that are not TUnit's or TracingAssertions'.</summary>
+    /// <summary>The types the snippets assert on besides <c>Activity</c>: a holder of spans and texts in fields and
+    /// properties, and a user-defined <c>That</c>, <c>HasStatus</c> and <c>IsEqualTo</c> that are not TUnit's or
+    /// TracingAssertions'.</summary>
     private const string Helpers = """
         public sealed class Holder
         {
+            public const string ConstantText = "constant";
+            public static readonly string ReadOnlyText = "read-only";
             public static Activity StaticSpan = new("static");
             public static Activity StaticProperty => StaticSpan;
             public static string Text => "text";
+            public string Field = "field";
+            public Holder? Next;
             public Activity Span { get; } = new("held");
             public Holder Inner => this;
             public List<Activity> Spans { get; } = [];
@@ -476,26 +481,139 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             }
             """], cancellationToken);
 
-    /// <summary>Reported: an expected description read from a field or a property, of an instance or of a type, since
-    /// property getters count as free of side effects, and a constant expression.</summary>
+    /// <summary>Reported: an expected description that reads no property: a constant (a constant field of a type, a
+    /// constant expression), a local, a parameter, and a field of <see langword="this"/>, of a type, of a local, of a
+    /// parameter and of another field.</summary>
     [Test]
-    public Task DescriptionsReadFromMembers_AreInfo(CancellationToken cancellationToken)
+    public Task DescriptionsReadFromFields_AreInfo(CancellationToken cancellationToken)
         => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + Helpers + """
             public class Spans
             {
                 private const string Prefix = "Payment ";
                 private readonly string _reason = "Payment declined";
 
-                public async Task Members(Activity span, Holder holder)
+                public async Task Constants(Activity span)
                 {
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.ConstantText);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Prefix + "declined");|}
+                }
+
+                public async Task Variables(Activity span, string text)
+                {
+                    var local = "boom";
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(local);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(text);|}
+                }
+
+                public async Task Fields(Activity span, Holder holder)
+                {
+                    var other = holder;
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
                     await Assert.That(span.StatusDescription).IsEqualTo(_reason);|}
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
-                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.Text);|}
+                    await Assert.That(span.StatusDescription).IsEqualTo(this._reason);|}
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
-                    await Assert.That(span.StatusDescription).IsEqualTo(holder.Inner.Span.DisplayName);|}
+                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.ReadOnlyText);|}
                     {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
-                    await Assert.That(span.StatusDescription).IsEqualTo(Prefix + "declined");|}
+                    await Assert.That(span.StatusDescription).IsEqualTo(other.Field);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(holder.Field);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(holder.Next!.Field);|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: an expected description that reads a property. <c>HasErrorStatus</c> evaluates the
+    /// description before it checks the status, where the two statements evaluate it after the first check, so a getter
+    /// that changes the span, such as one that resets its status, would turn a passing pair into a failing assertion.
+    /// Also a static property, a property of a parameter, of a local and of the span itself, a field read through a
+    /// property, and a cast, which can run a conversion operator.</summary>
+    [Test]
+    public Task DescriptionsThatReadAProperty_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + Helpers + """
+            public sealed class Reason
+            {
+                public static explicit operator string(Reason reason) => "boom";
+                public static explicit operator Holder(Reason reason) => new();
+            }
+
+            public class Spans
+            {
+                private readonly Activity _span = new("work");
+
+                private string Expected
+                {
+                    get
+                    {
+                        _span.SetStatus(ActivityStatusCode.Ok);
+                        return "boom";
+                    }
+                }
+
+                public async Task GetterResetsTheStatus()
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(Expected);
+                }
+
+                public async Task Properties(Activity span, Holder holder)
+                {
+                    var local = span;
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.Text);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(holder.Span.DisplayName);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(local.DisplayName);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(span.DisplayName);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(holder.Inner.Field);
+                }
+
+                public async Task Casts(Activity span, Reason reason, object text)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo((string)reason);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(((Holder)reason).Field);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo((string)text);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Reported: a span read from a property, <c>Activity.Current</c> or a property of <see langword="this"/>,
+    /// with a description that reads no property. A property used as the span is taken to return the same span when
+    /// read twice: the two statements read it twice, the merged statement once.</summary>
+    [Test]
+    public Task SpansReadFromProperties_AreInfo(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                private const string Boom = "boom";
+
+                private Activity Work { get; } = new("work");
+
+                public async Task Current()
+                {
+                    {|TRACEA001:await Assert.That(Activity.Current).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(Activity.Current!.StatusDescription).IsEqualTo("boom");|}
+                    {|TRACEA001:await Assert.That(Activity.Current?.StatusDescription).IsEqualTo(Boom);
+                    await Assert.That(Activity.Current).HasStatus(ActivityStatusCode.Error);|}
+                }
+
+                public async Task OfThis()
+                {
+                    {|TRACEA001:await Assert.That(Work).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(Work.StatusDescription).IsEqualTo(Boom);|}
+                    {|TRACEA001:await Assert.That(this.Work).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(this.Work.StatusDescription).IsEqualTo("boom");|}
                 }
             }
             """], cancellationToken);
