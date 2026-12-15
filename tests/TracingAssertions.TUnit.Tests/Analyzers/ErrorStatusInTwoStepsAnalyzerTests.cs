@@ -588,7 +588,8 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             {
                 public static class OtherAssertions
                 {
-                    public static Task HasErrorStatus(this TUnit.Assertions.Core.IAssertionSource<Activity> source, string description, string? text = null)
+                    public static Task HasErrorStatus<T>(this TUnit.Assertions.Core.IAssertionSource<T> source, string description, string? text = null)
+                        where T : Activity
                         => Task.CompletedTask;
                 }
             }
