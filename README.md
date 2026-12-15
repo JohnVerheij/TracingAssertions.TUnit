@@ -678,11 +678,14 @@ dotnet_diagnostic.TRACEA002.severity = warning
 ```
 
 In an `.editorconfig` in a test project's own folder, `[*.cs]` covers that project; `none` turns a rule off. A
-`dotnet_analyzer_diagnostic.severity = warning` line raises every analyzer diagnostic to a warning, these two included,
-so `TreatWarningsAsErrors` then fails on them unless `dotnet_diagnostic.TRACEA001.severity = suggestion` (and the same
-for `TRACEA002`) sets them back. `AnalysisMode=All` alone does not raise them: it sets the severities of the .NET
-analyzers' own rules. A single intended case takes a `#pragma warning disable TRACEA002` around it, with a comment that
-says why.
+`dotnet_analyzer_diagnostic.severity = warning` line makes every analyzer rule that is enabled by default and has no
+more specific severity entry a warning, these two included, so `TreatWarningsAsErrors` then fails on them unless
+`dotnet_diagnostic.TRACEA001.severity = suggestion` (and the same for `TRACEA002`) sets them back: an entry for one
+rule (`dotnet_diagnostic.<ID>.severity`) or for its category (`dotnet_analyzer_diagnostic.category-<Category>.severity`)
+takes precedence over the blanket one. A rule that is off by default stays off under the blanket line until a
+`dotnet_diagnostic.<ID>.severity` entry turns it on. `AnalysisMode=All` alone does not raise these two: it sets the
+severities of the .NET analyzers' own rules. A single intended case takes a `#pragma warning disable TRACEA002` around
+it, with a comment that says why.
 
 ## Compared with other ways to test spans
 
