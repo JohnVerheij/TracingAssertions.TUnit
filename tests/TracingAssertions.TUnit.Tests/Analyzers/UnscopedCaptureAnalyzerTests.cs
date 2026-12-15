@@ -219,6 +219,16 @@ internal sealed class UnscopedCaptureAnalyzerTests
                 }
 
                 [Test]
+                public async Task HeldAsDisposable()
+                {
+                    using IDisposable scoped = SpanCapture.ForSource("Shop.Orders");
+                    ((SpanCapture)scoped).InCurrentTrace();
+                    await Assert.That((SpanCapture)scoped).HasSpanCount(1);
+                    using IDisposable unscoped = SpanCapture.ForSource("Shop.Orders");
+                    await Assert.That((SpanCapture)unscoped).HasSpanCount(1);
+                }
+
+                [Test]
                 public async Task OtherAssertions(Activity span)
                 {
                     using var capture = SpanCapture.ForSource("Shop.Orders");
@@ -677,8 +687,8 @@ internal sealed class UnscopedCaptureAnalyzerTests
     /// <summary>The runs of a test alone in its group: a <c>[MatrixDataSource]</c> runs it once per combination of the
     /// values its parameters' <c>[Matrix(...)]</c> list, so two values are two runs (reported) and one value each is one
     /// run (left alone); values the attributes do not list (<c>[MatrixMethod]</c>) and a <c>[Matrix(null)]</c> count as
-    /// one. The nearest <c>[Repeat(n)]</c> runs the test n + 1 times, so <c>[Repeat(0)]</c> is one run, also under a
-    /// class with <c>[Repeat(2)]</c>.</summary>
+    /// one. The nearest <c>[Repeat(n)]</c> runs the test n + 1 times, so a class with <c>[Repeat(2)]</c> runs its tests
+    /// three times (reported), and a <c>[Repeat(0)]</c> on one of them makes that one run once.</summary>
     [Test]
     public Task MatrixRowsAndRepeats_InALoneGroup(CancellationToken cancellationToken)
         => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
@@ -712,6 +722,13 @@ internal sealed class UnscopedCaptureAnalyzerTests
                 {
                     using var capture = SpanCapture.ForSource("Shop.Orders");
                     await Assert.That(capture).HasSpan("order.place");
+                }
+
+                [Test, ParallelGroup("thrice")]
+                public async Task Thrice()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.place");
                 }
             }
             """], cancellationToken);
@@ -819,9 +836,10 @@ internal sealed class UnscopedCaptureAnalyzerTests
             }
             """], cancellationToken);
 
-    /// <summary>An <c>[Explicit]</c> test runs only when a filter names it alone, and then alone (TUnit 1.92.1), so it
-    /// overlaps no test: on the method or through its class, in a group or not, it is left alone, and it is no group
-    /// mate, so the test beside it is alone in its group.</summary>
+    /// <summary>TUnit 1.92.1 runs an <c>[Explicit]</c> test only when the filter matches explicit tests and no others, so
+    /// it never overlaps an ordinary test: on the method or through its class, in a group or not, it is left alone, and it
+    /// is no group mate, so the test beside it is alone in its group. Explicit tests that one filter matches can overlap
+    /// each other; the rule does not look at that.</summary>
     [Test]
     public Task ExplicitTests_AreLeftAlone(CancellationToken cancellationToken)
         => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
@@ -893,8 +911,8 @@ internal sealed class UnscopedCaptureAnalyzerTests
             """], cancellationToken);
 
     /// <summary>The rows of a <c>[MatrixDataSource]</c>: the combinations of the values its parameters'
-    /// <c>[Matrix(...)]</c> list less their <c>Excluding</c> values, less one per <c>[MatrixExclusion]</c>. One row is
-    /// one run (left alone); more are reported.</summary>
+    /// <c>[Matrix(...)]</c> list less their <c>Excluding</c> values, less those equal to a <c>[MatrixExclusion]</c>. One
+    /// row is one run (left alone); more are reported.</summary>
     [Test]
     public Task MatrixExclusions_RemoveRows(CancellationToken cancellationToken)
         => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
@@ -921,11 +939,239 @@ internal sealed class UnscopedCaptureAnalyzerTests
                     await Assert.That({|TRACEA002:capture|}).HasSpanCount(count);
                 }
 
+                [Test, ParallelGroup("token"), MatrixDataSource, MatrixExclusion("us")]
+                public async Task WithAToken([Matrix("eu", "us")] string region, CancellationToken cancellationToken)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("nullrow"), MatrixDataSource, MatrixExclusion(null)]
+                public async Task NullRow([Matrix("eu", null)] string? region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
                 [Test, ParallelGroup("nothing"), MatrixDataSource]
                 public async Task NothingExcluded([Matrix("eu", "us", Excluding = null)] string region)
                 {
                     using var capture = SpanCapture.ForSource("Shop.Shipping");
                     await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Reported: a <c>[MatrixExclusion]</c> that no row equals removes none. That is one of another value, of a
+    /// value of another type or of another number of values, and the same exclusion given again.</summary>
+    [Test]
+    public Task MatrixExclusions_ThatEqualNoRow_RemoveNone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public class ShippingTests
+            {
+                [Test, ParallelGroup("unmatched"), MatrixDataSource, MatrixExclusion("apac")]
+                public async Task Unmatched([Matrix("eu", "us")] string region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("mismatched"), MatrixDataSource, MatrixExclusion(2L), MatrixExclusion(2, 1), MatrixExclusion(null)]
+                public async Task Mismatched([Matrix(1, 2)] int count)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpanCount(count);
+                }
+
+                [Test, ParallelGroup("repeated"), MatrixDataSource, MatrixExclusion(3), MatrixExclusion(3)]
+                public async Task RepeatedExclusion([Matrix(1, 2, 3)] int count)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpanCount(count);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>A value a <c>[Matrix(...)]</c> lists twice counts twice, unless <c>Excluding</c> is given, which leaves
+    /// each value once (TUnit 1.92.1). An exclusion removes a value of a <c>[Matrix&lt;T&gt;(...)]</c> too, but no array,
+    /// which equals no other array. A <c>[PairwiseDataSource]</c> takes the values from the same attributes. More than one
+    /// row is reported.</summary>
+    [Test]
+    public Task ListedMatrixValues_CountAsTUnitGivesThem(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public class MatrixValueTests
+            {
+                [Test, ParallelGroup("twice"), MatrixDataSource]
+                public async Task Twice([Matrix("eu", "eu")] string region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("once"), MatrixDataSource]
+                public async Task Once([Matrix("eu", "eu", "us", Excluding = new object[] { "us" })] string region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("typed"), MatrixDataSource, MatrixExclusion(2)]
+                public async Task Typed([Matrix<int>(1, 2)] int count)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpanCount(count);
+                }
+
+                [Test, ParallelGroup("arrays"), MatrixDataSource, MatrixExclusion(new[] { 2 })]
+                public async Task Arrays([Matrix(new[] { 1 }, new[] { 2 })] int[] counts)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpanCount(counts.Length);
+                }
+
+                [Test, ParallelGroup("pairwise"), PairwiseDataSource]
+                public async Task Pairwise([Matrix("eu", "us")] string region, [Matrix(1)] int count)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region + count);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>A <see langword="bool"/> or enum parameter of a matrix without listed values gets every value of its type,
+    /// and <see langword="null"/> too when it is nullable (TUnit 1.92.1). More than one row is reported. A parameter of
+    /// another type without values, which TUnit rejects, counts as one.</summary>
+    [Test]
+    public Task BoolAndEnumMatrixParameters_GetEveryValue(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public enum Region { Eu, Us }
+
+            public enum Single { Only, Same = Only }
+
+            public class MatrixValueTests
+            {
+                [Test, ParallelGroup("bool"), MatrixDataSource]
+                public async Task Bool(bool express)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + express);
+                }
+
+                [Test, ParallelGroup("one bool"), MatrixDataSource, MatrixExclusion(true)]
+                public async Task OneBool(bool express)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + express);
+                }
+
+                [Test, ParallelGroup("nullable bool"), MatrixDataSource, MatrixExclusion(true)]
+                public async Task NullableBool(bool? express)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + express);
+                }
+
+                [Test, ParallelGroup("rejected"), MatrixDataSource]
+                public async Task Rejected(string region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("enum"), MatrixDataSource]
+                public async Task Enum(Region region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("one enum"), MatrixDataSource]
+                public async Task OneEnum([Matrix(Excluding = new object[] { Region.Us })] Region region, Single single)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region + single);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>A <c>[MatrixDataSource]</c> on the class runs its tests once per row of its constructor's parameters,
+    /// less the rows equal to a <c>[MatrixExclusion]</c> on the class. More than one row is reported.</summary>
+    [Test]
+    public Task MatrixOnTheClass_RunsItsTestsPerRow(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            [MatrixDataSource]
+            public class RegionTests([Matrix("eu", "us")] string region)
+            {
+                [Test, ParallelGroup("two regions")]
+                public async Task Ships()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+            }
+
+            [MatrixDataSource, MatrixExclusion("us")]
+            public class OneRegionTests([Matrix("eu", "us")] string region)
+            {
+                [Test, ParallelGroup("one region")]
+                public async Task Ships()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Reported: a test in the group of an attribute derived from <c>[ParallelGroup]</c>, which can give its base
+    /// class any key, so the analyzer does not know which tests share the group; and a test in a plain group, which a test
+    /// with such an attribute may share.</summary>
+    [Test]
+    public Task DerivedParallelGroups_ProveNothing(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public sealed class OrdersAttribute(string label) : ParallelGroupAttribute("orders")
+            {
+                public string Label { get; } = label;
+            }
+
+            public class OrderTests
+            {
+                [Test, Orders("read")]
+                public async Task Reads()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.read");
+                }
+
+                [Test, Orders("write")]
+                public async Task Writes()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.write");
+                }
+
+                [Test, ParallelGroup("orders")]
+                public async Task Places()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.place");
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: the only test of a project with <c>[assembly: ParallelGroup]</c>, which is alone in that
+    /// group.</summary>
+    [Test]
+    public Task ParallelGroupOnTheAssembly_WithOneTest_IsItsOwn(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            [assembly: ParallelGroup("shop")]
+
+            public class OrderTests
+            {
+                [Test]
+                public async Task Places()
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Orders");
+                    await Assert.That(capture).HasSpan("order.place");
                 }
             }
             """], cancellationToken);

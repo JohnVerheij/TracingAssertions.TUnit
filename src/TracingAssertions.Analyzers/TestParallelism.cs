@@ -39,9 +39,13 @@ internal sealed class TestParallelism
     private readonly Lazy<ImmutableArray<INamedTypeSymbol>> _inheritingClasses;
 
     /// <summary>How many runs of the compilation's tests each <c>[ParallelGroup]</c> key holds as the nearest group of
-    /// a test without <c>[NotInParallel]</c>, a test that runs more than once counted twice. Counted once, the first time
-    /// a test with a group needs it.</summary>
-    private readonly Lazy<ImmutableDictionary<string, int>> _groupRuns;
+    /// a test without <c>[NotInParallel]</c>, a test that runs more than once counted twice, and whether a test is in a
+    /// group that is not known, which can be any of them. Counted once, the first time a test with a group needs
+    /// it.</summary>
+    private readonly Lazy<(ImmutableDictionary<string, int> Runs, bool AnyUnknown)> _groupRuns;
+
+    /// <summary>Counts the rows of the matrices.</summary>
+    private readonly MatrixRows _matrix;
 
     /// <summary>Reads the parallel constraints of the tests of one compilation.</summary>
     /// <param name="symbols">The symbols of the compilation.</param>
@@ -50,6 +54,7 @@ internal sealed class TestParallelism
     {
         _symbols = symbols;
         _assembly = assembly;
+        _matrix = new(symbols);
         _runningClasses = new(() => RunningClasses(assembly), LazyThreadSafetyMode.ExecutionAndPublication);
         _inheritingClasses = new(() => [.. _runningClasses.Value.Where(InheritsTests)], LazyThreadSafetyMode.ExecutionAndPublication);
         _groupRuns = new(CountGroupRuns, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -60,7 +65,7 @@ internal sealed class TestParallelism
     /// <c>[NotInParallel]</c> (with constraint keys or without, or an attribute derived from it) is on the method, on a
     /// method it overrides, or on its class or a base class of it, or when <c>[Skip]</c> (not a class derived from it,
     /// which can decide at run time not to skip) or <c>[Explicit]</c> is on one of those or on the assembly: it then
-    /// overlaps no test (see <see cref="IsNotRun"/>). Otherwise
+    /// does not run with the others (see <see cref="IsNotRun"/>). Otherwise
     /// it may not when every class that runs it keeps it apart: the class itself unless it is abstract, and the classes
     /// of the compilation that inherit its tests with <c>[InheritsTests]</c> and do not override it, under whose
     /// attributes TUnit runs them, also those of a generic class. A class keeps it apart with <c>[NotInParallel]</c> on
@@ -180,11 +185,12 @@ internal sealed class TestParallelism
             .Where(method => MethodAndOverridden(method).Skip(1).Any(overridden => TracingSymbols.Is(overridden.OriginalDefinition, test.OriginalDefinition)));
 
     /// <summary>Whether one of <paramref name="attributes"/> is <c>[Skip]</c> itself or <c>[Explicit]</c>. TUnit never
-    /// runs a skipped test; it runs an explicit test only when a filter names that test alone, and then alone, so it
-    /// overlaps no other test. A class derived from <c>[Skip]</c> can decide at run time not to skip, so it does not
+    /// runs a skipped test; it runs explicit tests only when the filter matches explicit tests and no others, so they
+    /// never overlap an ordinary test. Explicit tests that one filter matches, or the rows of one, can overlap each other:
+    /// the rule leaves that out, as such a run is started by hand. A class derived from <c>[Skip]</c> can decide at run time not to skip, so it does not
     /// count.</summary>
     /// <param name="attributes">The attributes TUnit reads for a run of a test.</param>
-    /// <returns>Whether the run overlaps no test.</returns>
+    /// <returns>Whether the run overlaps no ordinary test.</returns>
     private bool IsNotRun(IEnumerable<AttributeData> attributes)
         => attributes.Any(attribute => TracingSymbols.Is(attribute.AttributeClass, _symbols.SkipAttribute)
             || TracingSymbols.Is(attribute.AttributeClass, _symbols.ExplicitAttribute));
@@ -241,104 +247,69 @@ internal sealed class TestParallelism
             .Concat(ClassAndBases(runner).SelectMany(static type => type.GetAttributes()))
             .Concat(_assembly.GetAttributes());
 
-    /// <summary>Gets the first constructor argument of the nearest attribute of a class that TUnit reads for a run of a
-    /// test, in the order of <see cref="ScopeAttributes"/>: the method's before the class's, the class's before a base
-    /// class's, and the assembly's last. TUnit takes the nearest <c>[ParallelGroup]</c> and <c>[Repeat]</c>.</summary>
+    /// <summary>Gets the group of a run of a test: the key of the nearest <c>[ParallelGroup]</c> in the order of
+    /// <see cref="ScopeAttributes"/>, the one TUnit takes. An attribute derived from it can give its base class any key,
+    /// so its group is not known.</summary>
     /// <param name="test">The test method.</param>
     /// <param name="runner">The class that runs it.</param>
-    /// <param name="attributeClass">The class of the attribute, or a base class of it.</param>
-    /// <returns>The argument, none when no such attribute is in scope.</returns>
-    private IEnumerable<object?> NearestArgument(IMethodSymbol test, INamedTypeSymbol runner, INamedTypeSymbol? attributeClass)
+    /// <returns>The group key, <see langword="null"/> for a group that is not known, and none when the test is in no
+    /// group.</returns>
+    private IEnumerable<string?> Group(IMethodSymbol test, INamedTypeSymbol runner)
         => ScopeAttributes(test, runner)
-            .Where(attribute => TracingSymbols.DerivesFrom(attribute.AttributeClass, attributeClass))
+            .Where(attribute => TracingSymbols.DerivesFrom(attribute.AttributeClass, _symbols.ParallelGroupAttribute))
             .Take(1)
-            .Select(static attribute => attribute.ConstructorArguments.FirstOrDefault().Value);
-
-    /// <summary>Gets the group of a run of a test: the key of the nearest <c>[ParallelGroup]</c>.</summary>
-    /// <param name="test">The test method.</param>
-    /// <param name="runner">The class that runs it.</param>
-    /// <returns>The group key, none when the test is in no group.</returns>
-    private IEnumerable<string> Group(IMethodSymbol test, INamedTypeSymbol runner)
-        => NearestArgument(test, runner, _symbols.ParallelGroupAttribute).OfType<string>();
+            .Select(attribute => TracingSymbols.Is(attribute.AttributeClass, _symbols.ParallelGroupAttribute)
+                ? attribute.ConstructorArguments.FirstOrDefault().Value as string
+                : null);
 
     /// <summary>Whether TUnit runs a test more than once in a class, so that its runs overlap within its group: the
     /// nearest <c>[Repeat(n)]</c> with n above 0 (n + 1 runs), more than one data source on the method or on the class
-    /// (each gives at least one row), or a <c>[MatrixDataSource]</c> with more than one combination (see
-    /// <see cref="HasSeveralMatrixRows"/>). A single other data source counts as one run, whatever rows it gives: the
-    /// analyzer cannot count the rows of a <c>[MethodDataSource]</c>.</summary>
+    /// (each gives at least one row), or a matrix with more than one row on the method, or on the class for one of its
+    /// constructors (see <see cref="MatrixRows"/>). A single other data source counts as one run, whatever rows it gives:
+    /// the analyzer cannot count the rows of a <c>[MethodDataSource]</c>.</summary>
     /// <param name="test">The test method.</param>
     /// <param name="runner">The class that runs it.</param>
     /// <returns>Whether it runs more than once.</returns>
     private bool RunsMoreThanOnce(IMethodSymbol test, INamedTypeSymbol runner)
-        => NearestArgument(test, runner, _symbols.RepeatAttribute).OfType<int>().Any(static times => times > 0)
-            || test.GetAttributes().Where(_symbols.IsDataSource).Skip(1).Any()
-            || runner.GetAttributes().Where(_symbols.IsDataSource).Skip(1).Any()
-            || HasSeveralMatrixRows(test);
-
-    /// <summary>Whether a <c>[MatrixDataSource]</c> on the test runs it more than once: its rows, the combinations of the
-    /// parameters' values (see <see cref="MatrixValues"/>) less one per <c>[MatrixExclusion]</c> on the method, are more
-    /// than one. TUnit leaves out the combination equal to an exclusion, so an exclusion removes one combination at
-    /// most.</summary>
-    /// <param name="test">The test method.</param>
-    /// <returns>Whether its matrix has more than one row the analyzer can count.</returns>
-    private bool HasSeveralMatrixRows(IMethodSymbol test)
     {
-        var attributes = test.GetAttributes();
-        if (!attributes.Any(attribute => TracingSymbols.Is(attribute.AttributeClass, _symbols.MatrixDataSourceAttribute)))
-        {
-            return false;
-        }
-
-        var combinations = test.Parameters.Aggregate(1L, (product, parameter) => Math.Min(product * MatrixValues(parameter), int.MaxValue));
-        return combinations - attributes.Count(attribute => TracingSymbols.Is(attribute.AttributeClass, _symbols.MatrixExclusionAttribute)) > 1;
+        var ofClass = runner.GetAttributes();
+        return ScopeAttributes(test, runner).Where(attribute => TracingSymbols.Is(attribute.AttributeClass, _symbols.RepeatAttribute))
+                .Take(1).Select(static repeat => repeat.ConstructorArguments.FirstOrDefault().Value).OfType<int>().Any(static times => times > 0)
+            || test.GetAttributes().Where(_symbols.IsDataSource).Skip(1).Any()
+            || ofClass.Where(_symbols.IsDataSource).Skip(1).Any()
+            || _matrix.AreSeveral(test.GetAttributes(), test.Parameters)
+            || runner.InstanceConstructors.Any(constructor => _matrix.AreSeveral(ofClass, constructor.Parameters));
     }
-
-    /// <summary>Gets the number of values of a parameter in a matrix: the distinct values its <c>[Matrix(...)]</c> lists,
-    /// less those its <c>Excluding</c> lists, or 1 when it lists none the analyzer can read (no <c>[Matrix(...)]</c>, a
-    /// <see langword="bool"/> or enum parameter TUnit fills itself, <c>[Matrix(null)]</c>, <c>[MatrixRange]</c>,
-    /// <c>[MatrixMethod]</c>).</summary>
-    /// <param name="parameter">A parameter of the test.</param>
-    /// <returns>The number of its values, at least 1.</returns>
-    private int MatrixValues(IParameterSymbol parameter)
-        => Math.Max(1, parameter.GetAttributes()
-            .Where(attribute => TracingSymbols.DerivesFrom(attribute.AttributeClass, _symbols.MatrixAttribute))
-            .Select(static attribute => attribute.ConstructorArguments.SelectMany(Elements).Distinct()
-                .Except(attribute.NamedArguments
-                    .Where(static named => string.Equals(named.Key, "Excluding", StringComparison.Ordinal))
-                    .SelectMany(static named => Elements(named.Value)))
-                .Count())
-            .FirstOrDefault());
-
-    /// <summary>Gets the elements of an array argument of an attribute; none for a <see langword="null"/> array or an
-    /// argument that is not an array.</summary>
-    /// <param name="constant">The argument.</param>
-    /// <returns>Its elements.</returns>
-    private static IEnumerable<TypedConstant> Elements(TypedConstant constant)
-        => constant is { Kind: TypedConstantKind.Array, IsNull: false } ? constant.Values : [];
 
     /// <summary>Counts the runs of the compilation's tests per <c>[ParallelGroup]</c> key: every test of every class
     /// that runs tests (see <see cref="TestsRunBy"/>), under its group, once, or twice when it runs more than once. A test
     /// with <c>[NotInParallel]</c> on itself, a method it overrides, the class or a base class is left out: TUnit 1.92.1
     /// runs a test of a group that also has <c>[NotInParallel]</c> after every plain group, so it overlaps none of their
-    /// tests. A skipped or <c>[Explicit]</c> test is left out too, as it overlaps no test (see
+    /// tests. A skipped or <c>[Explicit]</c> test is left out too, as it does not run with the others (see
     /// <see cref="IsNotRun"/>).</summary>
-    /// <returns>The number of runs per group key.</returns>
-    private ImmutableDictionary<string, int> CountGroupRuns()
-        => _runningClasses.Value
+    /// <returns>The number of runs per known group key, and whether a test is in a group that is not known.</returns>
+    private (ImmutableDictionary<string, int> Runs, bool AnyUnknown) CountGroupRuns()
+    {
+        var runs = _runningClasses.Value
             .Where(runner => !IsSerial(runner))
             .SelectMany(runner => TestsRunBy(runner)
                 .Where(test => !OverridesSerialMethod(test) && !IsNotRun(ScopeAttributes(test, runner)))
                 .SelectMany(test => Group(test, runner).Select(key => (Key: key, Runs: RunsMoreThanOnce(test, runner) ? 2 : 1))))
-            .GroupBy(static run => run.Key, StringComparer.Ordinal)
-            .ToImmutableDictionary(static group => group.Key, static group => group.Sum(static run => run.Runs), StringComparer.Ordinal);
+            .ToLookup(static run => run.Key, static run => run.Runs, StringComparer.Ordinal);
+        return (
+            runs.Where(static group => group.Key is not null)
+                .ToImmutableDictionary(static group => group.Key!, static group => group.Sum(), StringComparer.Ordinal),
+            runs.Contains(null));
+    }
 
     /// <summary>Whether the run of <paramref name="test"/> by <paramref name="runner"/> overlaps no other run: its group,
     /// the nearest <c>[ParallelGroup]</c>, holds no other run of the compilation's tests (see
-    /// <see cref="CountGroupRuns"/>), and the test runs once. TUnit runs the groups one after another, after the tests
-    /// without a constraint and the keyed ones.</summary>
+    /// <see cref="CountGroupRuns"/>), and the test runs once. No test is known to be alone when its group is not known, or
+    /// while the group of another test is not. TUnit runs the groups one after another, after the tests without a
+    /// constraint and the keyed ones.</summary>
     /// <param name="test">The test method.</param>
     /// <param name="runner">The class that runs it.</param>
     /// <returns>Whether it runs alone in its group.</returns>
     private bool RunsAloneInItsGroup(IMethodSymbol test, INamedTypeSymbol runner)
-        => Group(test, runner).Any(key => _groupRuns.Value.GetValueOrDefault(key) < 2);
+        => Group(test, runner).Any(key => key is not null && !_groupRuns.Value.AnyUnknown && _groupRuns.Value.Runs.GetValueOrDefault(key) < 2);
 }

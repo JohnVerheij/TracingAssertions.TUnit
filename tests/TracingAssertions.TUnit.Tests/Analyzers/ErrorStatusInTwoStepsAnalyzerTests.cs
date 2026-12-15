@@ -577,6 +577,70 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             }
             """], cancellationToken);
 
+    /// <summary>The type argument of a <c>HasStatus</c> call stays in the merged statement, so it counts for the method
+    /// that statement calls: an own <c>HasErrorStatus</c> whose type argument C# cannot infer fits only a call that gives
+    /// one, so a pair with a type argument is left alone and one without is reported. Without such a method, a pair with
+    /// a type argument is reported.</summary>
+    [Test]
+    public Task TypeArgumentOfHasStatus_CountsForTheMergedCall(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            namespace Own
+            {
+                public static class OwnAssertions
+                {
+                    public static Task HasErrorStatus<T>(this TUnit.Assertions.Core.IAssertionSource<Activity> source, string description)
+                        => Task.CompletedTask;
+                }
+
+                public class Spans
+                {
+                    public async Task Test(Activity span)
+                    {
+                        await Assert.That(span).HasStatus<Activity>(ActivityStatusCode.Error);
+                        await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                        span.Stop();
+                        {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                        await Assert.That(span.StatusDescription).IsEqualTo("boom");|}
+                    }
+                }
+            }
+
+            public class Plain
+            {
+                public async Task Test(Activity span)
+                {
+                    {|TRACEA001:await Assert.That(span).HasStatus<Activity>(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo("boom");|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a description marked with <c>!</c> that nullable analysis does not know to be not
+    /// <see langword="null"/> without it. The <c>!</c> only silences the compiler: <c>IsEqualTo</c> passes with the
+    /// <see langword="null"/> on a span without a description, and <c>HasErrorStatus</c> throws. A <c>!</c> on a value that
+    /// is known not to be <see langword="null"/> changes nothing.</summary>
+    [Test]
+    public Task DescriptionsMarkedNotNull_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                private readonly string? _maybe;
+
+                public async Task Test(Activity span, string? text, string known)
+                {
+                    string? expected = null;
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(expected!);
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo((text!));
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(((_maybe!)));
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(known!);|}
+                }
+            }
+            """], cancellationToken);
+
     /// <summary>Left alone: a pair where the merged statement would not compile, because a namespace the file imports
     /// declares a <c>HasErrorStatus</c> that fits as well as the one of TracingAssertions.TUnit.</summary>
     [Test]

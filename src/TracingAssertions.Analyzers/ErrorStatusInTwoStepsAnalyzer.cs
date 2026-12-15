@@ -144,7 +144,9 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
     private static bool CallsThePackage(Step first, Step last, SemanticModel model, TracingSymbols symbols)
     {
         var (status, description) = first.IsStatus ? (first, last) : (last, first);
-        var merged = SyntaxFactory.ParseExpression(status.That.ToString() + ".HasErrorStatus" + description.Arguments.ToString());
+        // The fix renames HasStatus, so its type argument, when it has one, stays in the call.
+        var name = status.Name.ReplaceToken(status.Name.Identifier, SyntaxFactory.Identifier("HasErrorStatus"));
+        var merged = SyntaxFactory.ParseExpression(status.That.ToString() + "." + name.ToString() + description.Arguments.ToString());
         var called = model.GetSpeculativeSymbolInfo(first.Statement.SpanStart, merged, SpeculativeBindingOption.BindAsExpression).Symbol;
         return TracingSymbols.Is(called?.ContainingType, symbols.SpanAssertions);
     }
@@ -303,7 +305,7 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
         var expected = call.Arguments.First(written => argument.Span.Contains(written.Value.Syntax.Span)).Value;
         return (expected.ConstantValue.HasValue || IsReadOfInstanceFields(expected))
-            && IsNotNullString(expected, model.GetTypeInfo(argument.Expression, cancellationToken), model, symbols);
+            && IsNotNullString(expected, argument.Expression, model, symbols, cancellationToken);
     }
 
     /// <summary>Gets the span whose <c>StatusDescription</c> <paramref name="value"/> reads: <c>S.StatusDescription</c>,
@@ -323,20 +325,29 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
     /// <summary>
     /// Whether the expected description is a string known not to be <see langword="null"/>: a <see langword="null"/>
     /// argument passes <c>IsEqualTo</c> on a span without a description and throws in <c>HasErrorStatus</c>. Known means
-    /// a constant that is not <see langword="null"/>, or a value whose nullable flow state is not-null. With nullable
-    /// reference types off the state is none, which proves nothing. A parameter of a test is known only when every row
+    /// a constant that is not <see langword="null"/>, or a value whose nullable flow state is not-null without the
+    /// <c>!</c> on it, which only silences the compiler. With nullable reference types off the state is none, which proves
+    /// nothing. The state is taken as given: nullable analysis does not see a <c>null!</c> stored in a local or a field
+    /// that is declared not to hold <see langword="null"/>. A parameter of a test is known only when every row
     /// of the test gives it a string and the test keeps it (see <see cref="KeepsTheStringOfEveryRow"/>): its declared
     /// type says nothing of what the data sources pass (<c>[Arguments(null)]</c> fills a <see langword="string"/>
     /// parameter with <see langword="null"/>), and it must not be maybe <see langword="null"/> either, or the merged call
     /// would warn.
     /// </summary>
     /// <param name="expected">The operation of the argument.</param>
-    /// <param name="type">The type information of the argument, with its flow state.</param>
+    /// <param name="written">The expression of the argument.</param>
     /// <param name="model">The semantic model of its tree.</param>
     /// <param name="symbols">The symbols of the compilation.</param>
+    /// <param name="cancellationToken">The analysis's token.</param>
     /// <returns>Whether it is a string known not to be <see langword="null"/>.</returns>
-    private static bool IsNotNullString(IOperation expected, TypeInfo type, SemanticModel model, TracingSymbols symbols)
+    private static bool IsNotNullString(
+        IOperation expected,
+        ExpressionSyntax written,
+        SemanticModel model,
+        TracingSymbols symbols,
+        CancellationToken cancellationToken)
     {
+        var type = model.GetTypeInfo(written, cancellationToken);
         if (type.Type is not { SpecialType: SpecialType.System_String })
         {
             return false;
@@ -347,11 +358,23 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
             return expected.ConstantValue.Value is not null;
         }
 
-        var state = type.Nullability.FlowState;
         return TracingSymbols.SkipConversions(expected) is IParameterReferenceOperation reference && symbols.IsTest(reference.Parameter.ContainingSymbol)
-            ? state is not NullableFlowState.MaybeNull && KeepsTheStringOfEveryRow(reference, model, symbols)
-            : state is NullableFlowState.NotNull;
+            ? type.Nullability.FlowState is not NullableFlowState.MaybeNull && KeepsTheStringOfEveryRow(reference, model, symbols)
+            : Unmarked(expected.Syntax, written, type, model).Nullability.FlowState is NullableFlowState.NotNull;
     }
+
+    /// <summary>Gets the type information of a value without the <c>!</c> around it, which makes nullable analysis take
+    /// the value as not <see langword="null"/>, also where it is written below the <c>!</c>. So a value with something
+    /// around it is bound again on its own, where it stands.</summary>
+    /// <param name="value">The syntax of the value's operation, which holds no parentheses or <c>!</c> around it.</param>
+    /// <param name="written">The expression of the argument.</param>
+    /// <param name="type">The type information of that expression.</param>
+    /// <param name="model">The semantic model of its tree.</param>
+    /// <returns>The type information of the value alone.</returns>
+    private static TypeInfo Unmarked(SyntaxNode value, ExpressionSyntax written, TypeInfo type, SemanticModel model)
+        => value == written
+            ? type
+            : model.GetSpeculativeTypeInfo(written.SpanStart, SyntaxFactory.ParseExpression(value.ToString()), SpeculativeBindingOption.BindAsExpression);
 
     /// <summary>
     /// Whether a parameter of a test holds a string that is not <see langword="null"/> wherever the test reads it: every

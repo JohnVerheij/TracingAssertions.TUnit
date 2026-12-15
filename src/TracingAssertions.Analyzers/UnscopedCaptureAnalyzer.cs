@@ -14,10 +14,10 @@ namespace TracingAssertions.Analyzers;
 /// when <c>HasSpan</c>, <c>HasNoSpan</c> or <c>HasSpanCount</c> follows it in the chain (also after <c>.And</c> or
 /// <c>.Or</c>, once per <c>Assert.That</c>), the capture whose <c>Captured</c> or <c>FindByOperationName(...)</c> the
 /// code reads, and the capture given to <c>SpanTreeRenderer.Render</c>. It reports when the capture is a
-/// <see langword="using"/> local of the same member declared with <c>SpanCapture.ForSource(name)</c> or
-/// <c>SpanCapture.ForSources(names)</c> as its value, the member never calls <c>InCurrentTrace()</c> on it and does not
-/// hand it on, and the member is a test TUnit may run in parallel with the others (see
-/// <see cref="TestParallelism.MayRunInParallel"/>).
+/// <see langword="using"/> local of the same member, of the type <c>SpanCapture</c>, declared with
+/// <c>SpanCapture.ForSource(name)</c> or <c>SpanCapture.ForSources(names)</c> as its value, the member never calls
+/// <c>InCurrentTrace()</c> on it and does not hand it on, and the member is a test TUnit may run in parallel with the
+/// others (see <see cref="TestParallelism.MayRunInParallel"/>).
 /// </summary>
 /// <remarks>
 /// <para>Left alone: a capture created with a sampling overload (<c>ForSource(name, sampling)</c>,
@@ -114,13 +114,15 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
 
         /// <summary>Records a <see langword="using"/> local whose value is a capture that <c>ForSource</c> or
         /// <c>ForSources</c> creates without a sampling result. A <see langword="using"/> local cannot be assigned again,
-        /// so that value is the one every read of it sees.</summary>
+        /// so that value is the one every read of it sees. A local of another type, such as <c>IDisposable</c>, is left
+        /// out: <see cref="VisitLocalReference"/> does not follow what the member does with it.</summary>
         /// <param name="operation">The declarator.</param>
         /// <param name="argument">Not used.</param>
         /// <returns><see langword="null"/>.</returns>
         public override object? VisitVariableDeclarator(IVariableDeclaratorOperation operation, object? argument)
         {
             if (operation.Symbol.IsUsing
+                && TracingSymbols.Is(operation.Symbol.Type, symbols.SpanCapture)
                 && operation.Initializer is { } initializer
                 && TracingSymbols.SkipConversions(initializer.Value) is IInvocationOperation call
                 && Factories.Contains(call.TargetMethod.Name)

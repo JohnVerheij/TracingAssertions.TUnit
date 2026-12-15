@@ -45,13 +45,16 @@ internal sealed class TracingSymbols
         ParallelGroupAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ParallelGroupAttribute");
         RepeatAttribute = compilation.GetTypeByMetadataName("TUnit.Core.RepeatAttribute");
         MatrixDataSourceAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixDataSourceAttribute");
+        PairwiseDataSourceAttribute = compilation.GetTypeByMetadataName("TUnit.Core.PairwiseDataSourceAttribute");
         MatrixAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixAttribute");
+        TypedMatrixAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixAttribute`1");
         MatrixExclusionAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixExclusionAttribute");
         SkipAttribute = compilation.GetTypeByMetadataName("TUnit.Core.SkipAttribute");
         ExplicitAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ExplicitAttribute");
         InheritsTestsAttribute = compilation.GetTypeByMetadataName("TUnit.Core.InheritsTestsAttribute");
         ArgumentsAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ArgumentsAttribute");
         DataSourceAttribute = compilation.GetTypeByMetadataName("TUnit.Core.IDataSourceAttribute");
+        CancellationToken = compilation.GetTypeByMetadataName("System.Threading.CancellationToken");
     }
 
     /// <summary>Gets TUnit's <c>Assert</c>.</summary>
@@ -95,9 +98,16 @@ internal sealed class TracingSymbols
     /// its parameters.</summary>
     public INamedTypeSymbol? MatrixDataSourceAttribute { get; }
 
+    /// <summary>Gets TUnit's <c>PairwiseDataSourceAttribute</c>, which runs a test for every pair of the values of its
+    /// parameters.</summary>
+    public INamedTypeSymbol? PairwiseDataSourceAttribute { get; }
+
     /// <summary>Gets TUnit's <c>MatrixAttribute</c>, which lists the values of a parameter for
     /// <c>[MatrixDataSource]</c>.</summary>
     public INamedTypeSymbol? MatrixAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>MatrixAttribute&lt;T&gt;</c>, which lists them as values of a type.</summary>
+    public INamedTypeSymbol? TypedMatrixAttribute { get; }
 
     /// <summary>Gets TUnit's <c>MatrixExclusionAttribute</c>, which leaves out the combination of a matrix equal to its
     /// values.</summary>
@@ -118,6 +128,9 @@ internal sealed class TracingSymbols
 
     /// <summary>Gets TUnit's <c>IDataSourceAttribute</c>, which every data source of a test implements.</summary>
     public INamedTypeSymbol? DataSourceAttribute { get; }
+
+    /// <summary>Gets <c>System.Threading.CancellationToken</c>, which TUnit passes to a test itself.</summary>
+    public INamedTypeSymbol? CancellationToken { get; }
 
     /// <summary>Resolves the symbols of <paramref name="compilation"/>.</summary>
     /// <param name="compilation">The compilation being analyzed.</param>

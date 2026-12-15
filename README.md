@@ -518,8 +518,10 @@ What counts as the two steps:
   user-defined conversion is a call.
 - **The description** is the one positional argument of TUnit's `IsEqualTo`, a string known not to be `null`:
   `HasErrorStatus` throws `ArgumentNullException` on `null`, where `IsEqualTo(null)` passes on a span without a
-  description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` (with
-  nullable reference types off it sees nothing, so a local or a parameter of another method does not count). A
+  description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` without a
+  `!` on it, which only silences the compiler (with nullable reference types off it sees nothing, so a local or a
+  parameter of another method does not count). The rule takes that analysis as given: it does not see a `null!` stored
+  in a local or a field that is declared not to hold `null`. A
   parameter of a test counts only when every data source of the test is an `[Arguments]` with a string at the
   parameter's position and the test, which has a block body, never assigns the parameter (also not in a lambda or
   through `ref` or `out`), also with nullable reference types off: the parameter's type says nothing of what
@@ -567,15 +569,16 @@ the whole capture:
 
 when
 
-- the capture is a `using` local of the same method, created with `SpanCapture.ForSource(name)` or
-  `SpanCapture.ForSources(names)`, and the method neither calls `InCurrentTrace()` on it nor hands it on (see Left
+- the capture is a `using` local of the same method, declared as a `SpanCapture` (or with `var`) and created with
+  `SpanCapture.ForSource(name)` or `SpanCapture.ForSources(names)`, and the method neither calls `InCurrentTrace()` on it nor hands it on (see Left
   alone below);
 - the method is a TUnit test (`[Test]`) that TUnit may run at the same time as other tests: no `[NotInParallel]` on the
   method, on the method it overrides, on its class or a base class of it, or on the assembly, and no `[ParallelGroup]`
   that it has to itself (see below), and that TUnit runs with others: no `[Skip]` or `[Explicit]` on it, the method it
   overrides, its class, a base class or the assembly (a class derived from `[Skip]` can decide at run time not to
-  skip, so it does not count; TUnit 1.92.1 runs an `[Explicit]` test only when a filter names it alone, and then
-  alone). A test of an abstract class
+  skip, so it does not count; TUnit 1.92.1 runs an `[Explicit]` test only when the filter matches explicit tests and no
+  others, so never together with ordinary tests. Explicit tests that one filter matches can overlap each other; the
+  rule leaves that out, as such a run is started by hand). A test of an abstract class
   runs only in the classes that inherit it with `[InheritsTests]` and do not override it, under their attributes, so
   it is reported unless every such class of the project keeps it apart that way. TUnit 1.92.1 does not run the test in
   a class that overrides it: an override with `[Test]` is a test of that class, and one without it runs as no test at
@@ -620,15 +623,18 @@ What TUnit 1.92.1 runs in parallel, as the rule reads it:
   of its group. A test's group is its nearest `[ParallelGroup]`: the one on the method (or a method it overrides), else
   on its class, else on a base class, else on the assembly. The group is the test's own when no other test of the
   project has the same nearest group, leaving out tests with `[NotInParallel]` (TUnit runs the tests of a group that
-  also have `[NotInParallel]` after every plain group), skipped and `[Explicit]` tests, which overlap no test, and a
+  also have `[NotInParallel]` after every plain group), skipped and `[Explicit]` tests, which do not run with it, and a
   base test that the class running it overrides, with `[Test]` or without (TUnit runs neither in that class; an
   override with `[Test]` counts as a test of the class), and the test runs once. It runs more than once with the nearest
   `[Repeat(n)]` above 0 (n + 1 runs), with more than one data source on the method or on its class (two `[Arguments]`
-  rows, say), with a `[MatrixDataSource]` of more than one row, and as the test of an abstract class that two classes
-  inherit. The rows of a `[MatrixDataSource]` are the combinations of the values its parameters' `[Matrix(...)]` list
-  (each value once, less those of its `Excluding`), less one for each `[MatrixExclusion]`. A single
-  `[MethodDataSource]`, and matrix values that no `[Matrix(...)]` lists (a `bool` or enum parameter without it,
-  `[MatrixRange]`, `[MatrixMethod]`), count as one run: the analyzer cannot count those rows.
+  rows, say), with a `[MatrixDataSource]` or `[PairwiseDataSource]` of more than one row on the method or on its class,
+  and as the test of an abstract class that two classes inherit. The rows are the combinations of the values that the
+  parameters' `[Matrix(...)]` list (a value listed twice counts twice, unless `Excluding` is given) or, for a `bool` or
+  enum parameter without listed values, of every value of its type, less those equal to a `[MatrixExclusion]`. A single
+  `[MethodDataSource]`, and the values of `[MatrixRange]`, `[MatrixMethod]` or another class derived from `[Matrix]`,
+  count as one run: the analyzer cannot count those rows. An attribute derived from `[ParallelGroup]` can give its base
+  class any key, so the rule does not know its group: a test with one does not count as alone, and neither does any
+  other test of the project while there is one.
 - **`[ParallelLimiter<...>]`** does not count: it caps how many tests run at once, and the test still runs at the same
   time as tests without a constraint.
 - **A test that a class inherits with `[InheritsTests]`** runs under the attributes of that class, also when it comes
@@ -663,12 +669,13 @@ Left alone: a capture scoped where it is created or later in the method (`captur
 `ForSources(sampling, names)`, since a test that picks the sampling result usually starts its spans outside the
 test's trace, where the chosen result takes effect (see Sampling under
 [Root spans and the test runner](#root-spans-and-the-test-runner)); a capture whose
-creation the analyzer does not see (a field, a parameter, the result of a helper, a local without `using`); a capture
+creation the analyzer does not see (a field, a parameter, the result of a helper, a local without `using`) or that is
+held as another type (`using IDisposable capture = ...`); a capture
 the method hands on, because a helper could scope it: passed to a method that is not TUnit's or TracingAssertions',
 copied to another variable, or used in any other way than a member access or such a call; reads of a part of the
 capture: `HasSpanWithTag` and `FindByOperationNameAndTag` (lookups that other tests do not affect when the tag value
 is the test's own), `ChildrenOf(root)`, `HasChildSpan` and `HasChildSpanCount`; a name taken with `nameof`; a method
-that is not a test; a test that TUnit skips, runs only alone (`[Explicit]`) or never runs (every class that inherits it
+that is not a test; a test that TUnit skips, never runs with the others (`[Explicit]`) or never runs (every class that inherits it
 overrides it); and a test that
 `[NotInParallel]` or a `[ParallelGroup]` of its own keeps apart as described above.
 
