@@ -675,7 +675,7 @@ the method hands on, because a helper could scope it: passed to a method that is
 copied to another variable, or used in any other way than a member access or such a call; reads of a part of the
 capture: `HasSpanWithTag` and `FindByOperationNameAndTag` (lookups that other tests do not affect when the tag value
 is the test's own), `ChildrenOf(root)`, `HasChildSpan` and `HasChildSpanCount`; a name taken with `nameof`; a method
-that is not a test; a test that TUnit skips, never runs with the others (`[Explicit]`) or never runs (every class that inherits it
+that is not a test; a test that TUnit skips, never runs with ordinary tests (`[Explicit]`) or never runs (every class that inherits it
 overrides it); and a test that
 `[NotInParallel]` or a `[ParallelGroup]` of its own keeps apart as described above.
 

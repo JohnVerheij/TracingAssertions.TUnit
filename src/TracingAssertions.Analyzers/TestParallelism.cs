@@ -65,7 +65,7 @@ internal sealed class TestParallelism
     /// <c>[NotInParallel]</c> (with constraint keys or without, or an attribute derived from it) is on the method, on a
     /// method it overrides, or on its class or a base class of it, or when <c>[Skip]</c> (not a class derived from it,
     /// which can decide at run time not to skip) or <c>[Explicit]</c> is on one of those or on the assembly: it then
-    /// does not run with the others (see <see cref="IsNotRun"/>). Otherwise
+    /// does not run with ordinary tests (see <see cref="IsNotRun"/>). Otherwise
     /// it may not when every class that runs it keeps it apart: the class itself unless it is abstract, and the classes
     /// of the compilation that inherit its tests with <c>[InheritsTests]</c> and do not override it, under whose
     /// attributes TUnit runs them, also those of a generic class. A class keeps it apart with <c>[NotInParallel]</c> on
@@ -285,7 +285,7 @@ internal sealed class TestParallelism
     /// that runs tests (see <see cref="TestsRunBy"/>), under its group, once, or twice when it runs more than once. A test
     /// with <c>[NotInParallel]</c> on itself, a method it overrides, the class or a base class is left out: TUnit 1.92.1
     /// runs a test of a group that also has <c>[NotInParallel]</c> after every plain group, so it overlaps none of their
-    /// tests. A skipped or <c>[Explicit]</c> test is left out too, as it does not run with the others (see
+    /// tests. A skipped or <c>[Explicit]</c> test is left out too, as it does not run with ordinary tests (see
     /// <see cref="IsNotRun"/>).</summary>
     /// <returns>The number of runs per known group key, and whether a test is in a group that is not known.</returns>
     private (ImmutableDictionary<string, int> Runs, bool AnyUnknown) CountGroupRuns()

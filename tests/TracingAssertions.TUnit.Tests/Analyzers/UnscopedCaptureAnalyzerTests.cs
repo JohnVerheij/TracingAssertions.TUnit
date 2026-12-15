@@ -1094,6 +1094,62 @@ internal sealed class UnscopedCaptureAnalyzerTests
             }
             """], cancellationToken);
 
+    /// <summary>TUnit 1.92.1 converts the <c>Excluding</c> values of an enum parameter without listed values to the number
+    /// type of the enum, so a <see langword="long"/> excludes a member of an <see langword="int"/> enum. A value that is no
+    /// number, which TUnit rejects, excludes none. A <c>[MatrixExclusion]</c> is not converted, so a
+    /// <see langword="long"/> excludes no row there (reported).</summary>
+    [Test]
+    public Task EnumExclusions_AreConvertedOnlyInExcluding(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public enum Region { Eu, Us }
+
+            public class ShippingTests
+            {
+                [Test, ParallelGroup("excluding"), MatrixDataSource]
+                public async Task Excluding([Matrix(Excluding = new object[] { 1L })] Region region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("rejected"), MatrixDataSource]
+                public async Task Rejected([Matrix(Excluding = new object[] { "Us" })] Region region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("exclusion"), MatrixDataSource, MatrixExclusion(1L)]
+                public async Task Exclusion(Region region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>A matrix has no row when a parameter has no value, here an enum whose members are all excluded. That is
+    /// seen without building the combinations of the parameters before it, of which thirty <see langword="bool"/> ones
+    /// give over a billion: the test would run into its timeout.</summary>
+    [Test]
+    public Task MatrixParameterWithoutValues_GivesNoRows(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public enum Region { Eu, Us }
+
+            public class ShippingTests
+            {
+                [Test, ParallelGroup("none"), MatrixDataSource]
+                public async Task Ships(
+            """
+            + string.Concat(Enumerable.Range(0, 30).Select(static index => "bool flag" + index.ToString(CultureInfo.InvariantCulture) + ", ")) + """
+                    [Matrix(Excluding = new object[] { Region.Eu, Region.Us })] Region region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+            }
+            """], cancellationToken);
+
     /// <summary>A <c>[MatrixDataSource]</c> on the class runs its tests once per row of its constructor's parameters,
     /// less the rows equal to a <c>[MatrixExclusion]</c> on the class. More than one row is reported.</summary>
     [Test]

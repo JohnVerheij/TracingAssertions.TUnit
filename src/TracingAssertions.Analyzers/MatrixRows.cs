@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 
@@ -20,7 +21,8 @@ internal sealed class MatrixRows(TracingSymbols symbols)
     private static readonly object Unreadable = new();
 
     /// <summary>Whether a matrix gives more than one row. The rows are built one by one and no further than the second one
-    /// that counts, so a large matrix costs no more than a small one.</summary>
+    /// that counts, and not at all when a parameter has no value, so a large matrix costs no more than a small
+    /// one.</summary>
     /// <param name="attributes">The attributes of the test or of the class, with the data source and the
     /// exclusions.</param>
     /// <param name="parameters">The parameters of the test or of a constructor of the class.</param>
@@ -41,6 +43,11 @@ internal sealed class MatrixRows(TracingSymbols symbols)
         foreach (var parameter in parameters.Where(parameter => !TracingSymbols.Is(parameter.Type, symbols.CancellationToken)))
         {
             var values = Values(parameter);
+            if (values.Count is 0)
+            {
+                return false;
+            }
+
             rows = rows.SelectMany(row => values.Select(row.Add));
         }
 
@@ -81,7 +88,8 @@ internal sealed class MatrixRows(TracingSymbols symbols)
     /// <summary>Gets every value TUnit gives a <see langword="bool"/> or enum parameter without listed values, and
     /// <see langword="null"/> when it is nullable. TUnit rejects a parameter of another type.</summary>
     /// <param name="type">The type of the parameter.</param>
-    /// <param name="excluded">The values of an enum its <c>[Matrix]</c> excludes.</param>
+    /// <param name="excluded">The values of an enum its <c>[Matrix]</c> excludes, which TUnit converts to the number type
+    /// of the enum.</param>
     /// <returns>The values.</returns>
     private static List<object?> EveryValue(ITypeSymbol type, ImmutableArray<TypedConstant> excluded)
     {
@@ -97,7 +105,7 @@ internal sealed class MatrixRows(TracingSymbols symbols)
 
         return type.TypeKind is TypeKind.Enum
             ? [.. type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue).Select(static field => field.ConstantValue)
-                .Except(Comparable(excluded))]
+                .Where(member => !Comparable(excluded).Any(value => Equals(Number(value), Number(member)))).Distinct()]
             : [Unreadable];
     }
 
@@ -106,6 +114,12 @@ internal sealed class MatrixRows(TracingSymbols symbols)
     /// <param name="argument">The argument.</param>
     /// <returns>The values.</returns>
     private static ImmutableArray<TypedConstant> Listed(TypedConstant argument) => argument.IsNull ? [argument] : argument.Values;
+
+    /// <summary>Gets an integer of any type as a <see langword="decimal"/>, which compares by the number alone.</summary>
+    /// <param name="value">A value.</param>
+    /// <returns>The number, or the value itself when it is no integer.</returns>
+    private static object? Number(object? value)
+        => value is sbyte or byte or short or ushort or int or uint or long or ulong ? Convert.ToDecimal(value, CultureInfo.InvariantCulture) : value;
 
     /// <summary>Gets values to compare as TUnit does (see <see cref="Value"/>).</summary>
     /// <param name="constants">The values in the attribute.</param>
