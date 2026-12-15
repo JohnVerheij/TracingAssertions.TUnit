@@ -511,24 +511,35 @@ What counts as the two steps:
   nothing; the comments before the first statement and after the last are kept.
 - **The same span**, written the same way in both: a local, a parameter, `this`, or a field or property (not an
   indexer) of one of those or of a type. The parentheses and the `!` around it do not count, and
-  `span!.StatusDescription` and `span?.StatusDescription` are the description of `span`. `_span` and `this._span` are
-  different text and do not pair.
+  `span!.StatusDescription` and `span?.StatusDescription` are the description of `span`;
+  `span?.Parent!.StatusDescription` is the parent's. `_span` and `this._span` are different text and do not pair.
+  Property getters count as free of side effects, as the .NET design guidelines require: the fix reads the span once,
+  where the two statements read it twice.
 - **The description** is the one positional argument of TUnit's `IsEqualTo`, a string known not to be `null`:
   `HasErrorStatus` throws `ArgumentNullException` on `null`, where `IsEqualTo(null)` passes on a span without a
   description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` (with
   nullable reference types off it sees nothing, so a local or a parameter of another method does not count). A
   parameter of a test counts only when every data source of the test is an `[Arguments]` with a string at the
-  parameter's position, also with nullable reference types off: the parameter's type says nothing of what
+  parameter's position and the test, which has a block body, never assigns the parameter (also not in a lambda or
+  through `ref` or `out`), also with nullable reference types off: the parameter's type says nothing of what
   `[Arguments(null)]` or a `[MethodDataSource]` passes.
+- **A description that is read, not computed**: a constant, or a local, a parameter, or a field or property as the
+  span is. `HasErrorStatus` evaluates it before it checks the status and reads the description, where the two
+  statements evaluate it after the first check, so a call that changes the span, such as one that resets its status,
+  could pass in two statements and fail in one.
+- **One argument** to each call: a second argument of `Assert.That` or `HasStatus`, the text the failure message shows
+  for the value (`Assert.That(span, "the order span")`), leaves the two statements alone.
 - **Nothing chained** after either assertion.
 
 Left alone: another status, a status held in a variable, two different spans, a statement, a comment or a directive
 between the two or inside either of them, a chain (`.And.HasTag(...)`, `.IgnoringCase()`, `.Because(...)`), an
-`IsEqualTo` with a comparison, a comparer or a named argument, a description that may be `null` (a `null` constant, a
-value with nullable reference types off, a `string?` value, a parameter of a test that another data source than
-`[Arguments]` feeds or that an `[Arguments]` gives `null` or no string), and a span that a second read could change,
-such as `capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus` or
-`IsEqualTo` that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
+`Assert.That` or `HasStatus` with a second argument, an `IsEqualTo` with a comparison, a comparer or a named argument,
+a description that may be `null` (a `null` constant, a value with nullable reference types off, a `string?` value, a
+parameter of a test that another data source than `[Arguments]` feeds, that an `[Arguments]` gives `null` or no
+string, or that the test assigns or has no block body to look into), a description that is computed (a call, an
+`await`, an interpolated string or a concatenation that is not a constant), and a span that a second read could
+change, such as `capture.FindByOperationName("order.place")` or `spans[0]`: read it into a local first. A `HasStatus`
+or `IsEqualTo` that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not TUnit's, are not looked at.
 
 The fix keeps the `Assert.That(...)` of the `HasStatus` statement and its type arguments, takes the argument of the
 `IsEqualTo`, and puts the statement where the first of the two was, with the comments before the first and after the
@@ -553,10 +564,16 @@ when
   `SpanCapture.ForSources(names)`, and the method neither calls `InCurrentTrace()` on it nor hands it on (see Left
   alone below);
 - the method is a TUnit test (`[Test]`) that TUnit may run at the same time as other tests: no `[NotInParallel]` on the
-  method, on the method it overrides, on its class or a base class of it, or on the assembly. A test of an abstract
-  class runs only in the classes that inherit it with `[InheritsTests]`, so it is reported unless every such class of
-  the project has `[NotInParallel]` on itself or a base class; it is also reported when the project has no such class,
-  because the analyzer cannot see how the test runs.
+  method, on the method it overrides, on its class or a base class of it, or on the assembly, and no `[ParallelGroup]`
+  that it has to itself (see below), and that TUnit runs with others: no `[Skip]` or `[Explicit]` on it, the method it
+  overrides, its class, a base class or the assembly (a class derived from `[Skip]` can decide at run time not to
+  skip, so it does not count; TUnit 1.92.1 runs an `[Explicit]` test only when a filter names it alone, and then
+  alone). A test of an abstract class
+  runs only in the classes that inherit it with `[InheritsTests]` and do not override it, under their attributes, so
+  it is reported unless every such class of the project keeps it apart that way. TUnit 1.92.1 does not run the test in
+  a class that overrides it: an override with `[Test]` is a test of that class, and one without it runs as no test at
+  all. So when every inheriting class overrides the test, it never runs. It is also reported when the project has no
+  inheriting class, because the analyzer cannot see how the test runs.
 
 ```csharp
 // Reported at both assertions.
@@ -591,11 +608,24 @@ What TUnit 1.92.1 runs in parallel, as the rule reads it:
   keeps the test from overlapping with the tests that carry the same key. The rule trusts the advice under
   [Parallel tests](#parallel-tests): put the key on every test that emits on the source, and those tests do not overlap.
   A test without the key that runs the same code can still put spans into the capture.
-- **`[ParallelGroup]` and `[ParallelLimiter<...>]`** do not count: a test with either still runs at the same time as
-  tests without a constraint.
-- **A generic abstract class:** TUnit's source generator runs the tests it passes on with `[InheritsTests]` under the
-  attributes of the constructed base class, not of the class that inherits them, so a `[NotInParallel]` on that class
-  does not count.
+- **`[ParallelGroup("orders")]`** counts when the test has its group to itself. TUnit runs each group after the tests
+  without a constraint and the keyed ones, one group after another, so a test in a group overlaps only the other tests
+  of its group. A test's group is its nearest `[ParallelGroup]`: the one on the method (or a method it overrides), else
+  on its class, else on a base class, else on the assembly. The group is the test's own when no other test of the
+  project has the same nearest group, leaving out tests with `[NotInParallel]` (TUnit runs the tests of a group that
+  also have `[NotInParallel]` after every plain group), skipped and `[Explicit]` tests, which overlap no test, and a
+  base test that the class running it overrides, with `[Test]` or without (TUnit runs neither in that class; an
+  override with `[Test]` counts as a test of the class), and the test runs once. It runs more than once with the nearest
+  `[Repeat(n)]` above 0 (n + 1 runs), with more than one data source on the method or on its class (two `[Arguments]`
+  rows, say), with a `[MatrixDataSource]` of more than one row, and as the test of an abstract class that two classes
+  inherit. The rows of a `[MatrixDataSource]` are the combinations of the values its parameters' `[Matrix(...)]` list
+  (each value once, less those of its `Excluding`), less one for each `[MatrixExclusion]`. A single
+  `[MethodDataSource]`, and matrix values that no `[Matrix(...)]` lists (a `bool` or enum parameter without it,
+  `[MatrixRange]`, `[MatrixMethod]`), count as one run: the analyzer cannot count those rows.
+- **`[ParallelLimiter<...>]`** does not count: it caps how many tests run at once, and the test still runs at the same
+  time as tests without a constraint.
+- **A test that a class inherits with `[InheritsTests]`** runs under the attributes of that class, also when it comes
+  from a generic abstract class.
 
 The rule is information, not a warning, because the analyzer cannot see whether other tests emit on the same sources
 (a test whose source is its own, such as a source name no other test uses, is not affected), or whether a test works
@@ -630,8 +660,10 @@ creation the analyzer does not see (a field, a parameter, the result of a helper
 the method hands on, because a helper could scope it: passed to a method that is not TUnit's or TracingAssertions',
 copied to another variable, or used in any other way than a member access or such a call; reads of a part of the
 capture: `HasSpanWithTag` and `FindByOperationNameAndTag` (lookups that other tests do not affect when the tag value
-is the test's own), `ChildrenOf(root)`, `HasChildSpan` and `HasChildSpanCount`; a method that is not a test; and a
-test that `[NotInParallel]` keeps out of the parallel run as described above.
+is the test's own), `ChildrenOf(root)`, `HasChildSpan` and `HasChildSpanCount`; a name taken with `nameof`; a method
+that is not a test; a test that TUnit skips, runs only alone (`[Explicit]`) or never runs (every class that inherits it
+overrides it); and a test that
+`[NotInParallel]` or a `[ParallelGroup]` of its own keeps apart as described above.
 
 ### Configuring the rules
 

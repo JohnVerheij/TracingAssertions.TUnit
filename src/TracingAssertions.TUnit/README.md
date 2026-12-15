@@ -80,7 +80,9 @@ has the full reference.
 
 This package ships two analyzers for test code, each with a code fix (since v0.6.0). Both are information: the IDE
 shows them as suggestions, they do not appear in build output, and they do not fail a build that treats warnings as
-errors. Raise a rule in `.editorconfig` to enforce it (`dotnet_diagnostic.TRACEA002.severity = warning`).
+errors, unless `dotnet_analyzer_diagnostic.severity = warning` raises every analyzer diagnostic to a warning (set them
+back with `dotnet_diagnostic.TRACEA001.severity = suggestion`, the same for `TRACEA002`). Raise a rule in
+`.editorconfig` to enforce it (`dotnet_diagnostic.TRACEA002.severity = warning`).
 
 | Rule | Severity | Reports | Code fix |
 |---|---|---|---|

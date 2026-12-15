@@ -17,11 +17,13 @@ namespace TracingAssertions.Analyzers;
 /// nothing but white space inside them and between them (no comment or directive), on the same span expression
 /// <c>S</c>: <c>await Assert.That(S).HasStatus(ActivityStatusCode.Error);</c> and
 /// <c>await Assert.That(S.StatusDescription).IsEqualTo(d);</c> (also <c>S!.StatusDescription</c> and
-/// <c>S?.StatusDescription</c>), where nothing is chained after either assertion, <c>d</c> is a single positional string
-/// argument known not to be <see langword="null"/> (see <see cref="IsNotNullString"/>), and <c>S</c> is free of side
-/// effects: a local, a parameter, <see langword="this"/>, or a field or property (not an indexer) of one of those or of
-/// a type. The two <c>S</c> are compared as syntax, without the parentheses and <c>!</c> around them. Its code fix makes
-/// them one <c>await Assert.That(S).HasErrorStatus(d);</c>.
+/// <c>S?.StatusDescription</c>), where nothing is chained after either assertion, each of <c>Assert.That</c>,
+/// <c>HasStatus</c> and <c>IsEqualTo</c> has one argument, <c>d</c> is a positional string argument known not to be
+/// <see langword="null"/> (see <see cref="IsNotNullString"/>) that is a constant or free of side effects, and <c>S</c>
+/// is free of side effects: a local, a parameter, <see langword="this"/>, or a field or property (not an indexer) of one
+/// of those or of a type. Property getters count as free of side effects, as the .NET design guidelines require. The
+/// two <c>S</c> are compared as syntax, without the parentheses and <c>!</c> around them. Its code fix makes them one
+/// <c>await Assert.That(S).HasErrorStatus(d);</c>.
 /// </summary>
 /// <remarks>The diagnostic covers both statements. Its additional locations, in this order, are the <c>HasStatus</c>
 /// statement, the <c>IsEqualTo</c> statement, the name <c>HasStatus</c>, the argument list of <c>HasStatus</c> and the
@@ -159,8 +161,7 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
     {
         if (AwaitedAssertion(statement) is not { } assertion
             || model.GetOperation(assertion.Invocation, cancellationToken) is not IInvocationOperation call
-            || model.GetOperation(assertion.Access.Expression, cancellationToken) is not IInvocationOperation that
-            || !symbols.IsAssertThat(that))
+            || AssertThat(assertion.Access.Expression, model, symbols, cancellationToken) is not { } that)
         {
             return null;
         }
@@ -175,20 +176,41 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
             : null;
     }
 
-    /// <summary>Reads the syntax of a statement that awaits a <c>HasStatus</c> or an <c>IsEqualTo</c> called on
-    /// something, such as <c>await Assert.That(span).HasStatus(ActivityStatusCode.Error);</c>.</summary>
+    /// <summary>Reads the syntax of a statement that awaits a <c>HasStatus</c> or an <c>IsEqualTo</c> with one argument
+    /// called on something, such as <c>await Assert.That(span).HasStatus(ActivityStatusCode.Error);</c>.</summary>
     /// <param name="statement">The statement.</param>
     /// <returns>The awaited call and its member access, or <see langword="null"/> for another statement.</returns>
     private static (InvocationExpressionSyntax Invocation, MemberAccessExpressionSyntax Access)? AwaitedAssertion(StatementSyntax statement)
     {
         if (statement is ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access } invocation } }
-            && IsStepName(access.Name.Identifier.ValueText))
+            && IsStepName(access.Name.Identifier.ValueText)
+            && invocation.ArgumentList.Arguments.Count is 1)
         {
             return (invocation, access);
         }
 
         return null;
     }
+
+    /// <summary>
+    /// Gets the call of TUnit's <c>Assert.That</c> that an assertion is called on, when it has one argument written, as
+    /// the awaited assertion has (see <see cref="AwaitedAssertion"/>). A second argument of <c>Assert.That</c> or
+    /// <c>HasStatus</c> is the text the failure message shows for the value: the merged statement drops the one of the
+    /// description's <c>Assert.That</c> and of <c>HasStatus</c>. With one argument to each call, and each argument a
+    /// constant or a read of a local, a parameter, a field or a property, neither statement can hold a lambda, so no
+    /// pair is inside another and the edits of one fix-all do not overlap.
+    /// </summary>
+    /// <param name="receiver">The expression the assertion is called on.</param>
+    /// <param name="model">The semantic model of its tree.</param>
+    /// <param name="symbols">The symbols of the compilation.</param>
+    /// <param name="cancellationToken">The analysis's token.</param>
+    /// <returns>The <c>Assert.That</c> call, or <see langword="null"/> for another receiver.</returns>
+    private static IInvocationOperation? AssertThat(ExpressionSyntax receiver, SemanticModel model, TracingSymbols symbols, CancellationToken cancellationToken)
+        => model.GetOperation(receiver, cancellationToken) is IInvocationOperation that
+            && symbols.IsAssertThat(that)
+            && that.Arguments.Count(static argument => argument.ArgumentKind is ArgumentKind.Explicit) is 1
+                ? that
+                : null;
 
     /// <summary>Whether <paramref name="name"/> is the name of one of the two steps.</summary>
     /// <param name="name">The name of the called method.</param>
@@ -209,8 +231,8 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
     /// <summary>Gets the span <c>S</c> of <c>Assert.That(S.StatusDescription).IsEqualTo(d)</c>, also with <c>S!</c> or
     /// <c>S?.</c>: TUnit's <c>IsEqualTo</c> with one positional argument, a string known not to be
-    /// <see langword="null"/>, as <c>HasErrorStatus</c> takes. TUnit compares strings ordinally by default, as
-    /// <c>HasErrorStatus</c> does.</summary>
+    /// <see langword="null"/>, as <c>HasErrorStatus</c> takes, that is a constant or free of side effects. TUnit compares
+    /// strings ordinally by default, as <c>HasErrorStatus</c> does.</summary>
     /// <param name="call">The <c>IsEqualTo</c> call.</param>
     /// <param name="value">The value given to <c>Assert.That</c>, after conversions.</param>
     /// <param name="arguments">The argument list of the call.</param>
@@ -225,42 +247,52 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         SemanticModel model,
         TracingSymbols symbols,
         CancellationToken cancellationToken)
-        => TracingSymbols.IsTUnitAssertion(call.TargetMethod) && IsOneNotNullString(call, arguments, model, symbols, cancellationToken)
+        => TracingSymbols.IsTUnitAssertion(call.TargetMethod) && IsDescription(call, arguments.Arguments[0], model, symbols, cancellationToken)
             ? DescribedSpan(value, symbols)
             : null;
 
-    /// <summary>Whether the argument list of an <c>IsEqualTo</c> call holds one positional argument that is a string
-    /// known not to be <see langword="null"/>.</summary>
+    /// <summary>
+    /// Whether the one argument of an <c>IsEqualTo</c> call is a description <c>HasErrorStatus</c> can take: positional,
+    /// a string known not to be <see langword="null"/>, and a constant or free of side effects. The merged statement
+    /// evaluates it before it checks the status and reads the description, where the two statements evaluate it after
+    /// the first check, so a call that changes the span (one that resets its status, say) would change the result.
+    /// </summary>
     /// <param name="call">The call. Its argument written in the list is the one whose value is written inside that
     /// argument; the others are the receiver and the caller-expression argument the compiler supplies, whose values span
     /// more. The argument's own syntax does not tell: with <c>expected!</c> it is the name, not the argument.</param>
-    /// <param name="arguments">The argument list.</param>
+    /// <param name="argument">The one argument written in the list.</param>
     /// <param name="model">The semantic model of its tree.</param>
     /// <param name="symbols">The symbols of the compilation.</param>
     /// <param name="cancellationToken">The analysis's token.</param>
-    /// <returns>Whether it does.</returns>
-    private static bool IsOneNotNullString(
+    /// <returns>Whether it is.</returns>
+    private static bool IsDescription(
         IInvocationOperation call,
-        ArgumentListSyntax arguments,
+        ArgumentSyntax argument,
         SemanticModel model,
         TracingSymbols symbols,
         CancellationToken cancellationToken)
-        => arguments.Arguments.Count is 1
-            && arguments.Arguments[0].NameColon is null
-            && IsNotNullString(
-                call.Arguments.First(argument => arguments.Arguments[0].Span.Contains(argument.Value.Syntax.Span)).Value,
-                model.GetTypeInfo(arguments.Arguments[0].Expression, cancellationToken),
-                symbols);
+    {
+        if (argument.NameColon is not null)
+        {
+            return false;
+        }
+
+        var expected = call.Arguments.First(written => argument.Span.Contains(written.Value.Syntax.Span)).Value;
+        return (expected.ConstantValue.HasValue || IsFreeOfSideEffects(expected))
+            && IsNotNullString(expected, model.GetTypeInfo(argument.Expression, cancellationToken), model, symbols);
+    }
 
     /// <summary>Gets the span whose <c>StatusDescription</c> <paramref name="value"/> reads: <c>S.StatusDescription</c>,
-    /// <c>S!.StatusDescription</c> or <c>S?.StatusDescription</c>.</summary>
+    /// <c>S!.StatusDescription</c> or <c>S?.StatusDescription</c>. Behind <c>?.</c> the description must be read from
+    /// <c>S</c> itself: <c>S?.Parent!.StatusDescription</c> reads another span's.</summary>
     /// <param name="value">The value given to <c>Assert.That</c>, after conversions.</param>
     /// <param name="symbols">The symbols of the compilation.</param>
     /// <returns>The operation of <c>S</c>, or <see langword="null"/> for another value.</returns>
     private static IOperation? DescribedSpan(IOperation value, TracingSymbols symbols) => value switch
     {
         IPropertyReferenceOperation { Instance: { } span } property when TracingSymbols.Is(property.Property, symbols.StatusDescription) => span,
-        IConditionalAccessOperation { WhenNotNull: IPropertyReferenceOperation property } access when TracingSymbols.Is(property.Property, symbols.StatusDescription) => access.Operation,
+        IConditionalAccessOperation { WhenNotNull: IPropertyReferenceOperation { Instance: IConditionalAccessInstanceOperation } property } access
+            when TracingSymbols.Is(property.Property, symbols.StatusDescription) => access.Operation,
         _ => null,
     };
 
@@ -269,15 +301,17 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
     /// argument passes <c>IsEqualTo</c> on a span without a description and throws in <c>HasErrorStatus</c>. Known means
     /// a constant that is not <see langword="null"/>, or a value whose nullable flow state is not-null. With nullable
     /// reference types off the state is none, which proves nothing. A parameter of a test is known only when every row
-    /// of the test gives it a string (see <see cref="TracingSymbols.IsAlwaysGivenAString"/>): its declared type says
-    /// nothing of what the data sources pass (<c>[Arguments(null)]</c> fills a <see langword="string"/> parameter with
-    /// <see langword="null"/>), and it must not be maybe <see langword="null"/> either, or the merged call would warn.
+    /// of the test gives it a string and the test keeps it (see <see cref="KeepsTheStringOfEveryRow"/>): its declared
+    /// type says nothing of what the data sources pass (<c>[Arguments(null)]</c> fills a <see langword="string"/>
+    /// parameter with <see langword="null"/>), and it must not be maybe <see langword="null"/> either, or the merged call
+    /// would warn.
     /// </summary>
     /// <param name="expected">The operation of the argument.</param>
     /// <param name="type">The type information of the argument, with its flow state.</param>
+    /// <param name="model">The semantic model of its tree.</param>
     /// <param name="symbols">The symbols of the compilation.</param>
     /// <returns>Whether it is a string known not to be <see langword="null"/>.</returns>
-    private static bool IsNotNullString(IOperation expected, TypeInfo type, TracingSymbols symbols)
+    private static bool IsNotNullString(IOperation expected, TypeInfo type, SemanticModel model, TracingSymbols symbols)
     {
         if (type.Type is not { SpecialType: SpecialType.System_String })
         {
@@ -291,13 +325,40 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
         var state = type.Nullability.FlowState;
         return TracingSymbols.SkipConversions(expected) is IParameterReferenceOperation reference && symbols.IsTest(reference.Parameter.ContainingSymbol)
-            ? state is not NullableFlowState.MaybeNull && symbols.IsAlwaysGivenAString(reference.Parameter)
+            ? state is not NullableFlowState.MaybeNull && KeepsTheStringOfEveryRow(reference, model, symbols)
             : state is NullableFlowState.NotNull;
+    }
+
+    /// <summary>
+    /// Whether a parameter of a test holds a string that is not <see langword="null"/> wherever the test reads it: every
+    /// row of the test gives it one (see <see cref="TracingSymbols.IsAlwaysGivenAString"/>), and the test never writes it,
+    /// not in a branch, a lambda or through <see langword="ref"/> or <see langword="out"/>, which the data flow of the
+    /// test's body tells. The test's declaration is the ancestor of the read that spans what the test's symbol declares.
+    /// A test without a block body (an expression body, or a local function marked as a test) is not looked into, and
+    /// neither is a body whose data flow the model cannot analyze: they prove nothing.
+    /// </summary>
+    /// <param name="reference">The read of the parameter, inside the test.</param>
+    /// <param name="model">The semantic model of the test's tree.</param>
+    /// <param name="symbols">The symbols of the compilation.</param>
+    /// <returns>Whether it keeps the string of every row.</returns>
+    private static bool KeepsTheStringOfEveryRow(IParameterReferenceOperation reference, SemanticModel model, TracingSymbols symbols)
+    {
+        var parameter = reference.Parameter;
+        var declaration = parameter.ContainingSymbol.DeclaringSyntaxReferences[0].Span;
+        if (!symbols.IsAlwaysGivenAString(parameter)
+            || reference.Syntax.Ancestors().FirstOrDefault(node => node.Span == declaration) is not MethodDeclarationSyntax { Body: { } body })
+        {
+            return false;
+        }
+
+        DataFlowAnalysis?[] flow = [model.AnalyzeDataFlow(body)];
+        return flow.OfType<DataFlowAnalysis>().Any(analysis => !analysis.WrittenInside.Contains(parameter, SymbolEqualityComparer.Default));
     }
 
     /// <summary>Whether reading <paramref name="operation"/> twice gives the same value without side effects: a local, a
     /// parameter, <see langword="this"/>, or a chain of fields and properties (not indexers) on one of those or on a
-    /// type. A loop, not recursion, so a long chain costs no stack.</summary>
+    /// type. Property getters count as free of side effects, as the .NET design guidelines require; proving it would
+    /// leave out nearly every span held in a property. A loop, not recursion, so a long chain costs no stack.</summary>
     /// <param name="operation">The operation.</param>
     /// <returns>Whether it is free of side effects.</returns>
     private static bool IsFreeOfSideEffects(IOperation operation)

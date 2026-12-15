@@ -476,6 +476,203 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             }
             """], cancellationToken);
 
+    /// <summary>Reported: an expected description read from a field or a property, of an instance or of a type, since
+    /// property getters count as free of side effects, and a constant expression.</summary>
+    [Test]
+    public Task DescriptionsReadFromMembers_AreInfo(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + Helpers + """
+            public class Spans
+            {
+                private const string Prefix = "Payment ";
+                private readonly string _reason = "Payment declined";
+
+                public async Task Members(Activity span, Holder holder)
+                {
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(_reason);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Holder.Text);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(holder.Inner.Span.DisplayName);|}
+                    {|TRACEA001:await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Prefix + "declined");|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: an expected description that is computed, not read: a call, an <see langword="await"/>, and
+    /// an interpolated string or a concatenation that is not a constant. The single assertion computes it before it
+    /// checks the status and reads the description, so a call that changes the span, such as one that resets its status,
+    /// would turn a passing pair into a failing assertion.</summary>
+    [Test]
+    public Task ComputedDescriptions_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task Call(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo(Reset(span));
+                }
+
+                public async Task Awaited(Activity span)
+                {
+                    await Assert.That(span.StatusDescription).IsEqualTo(await DescribeAsync());
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                }
+
+                public async Task Interpolated(Activity span, int id)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo($"Order {id} failed");
+                }
+
+                public async Task Concatenated(Activity span, string reason)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo("Payment " + reason);
+                }
+
+                private static string Reset(Activity span)
+                {
+                    span.SetStatus(ActivityStatusCode.Ok);
+                    return "boom";
+                }
+
+                private static Task<string> DescribeAsync() => Task.FromResult("boom");
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: an <c>Assert.That</c> or a <c>HasStatus</c> with a second argument, the text the failure
+    /// message shows for the value, in either statement.</summary>
+    [Test]
+    public Task ExplicitExpressionTexts_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task SpanText(Activity span)
+                {
+                    await Assert.That(span, "the order span").HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                }
+
+                public async Task DescriptionText(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription, "the reason").IsEqualTo("boom");
+                }
+
+                public async Task StatusText(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error, "an error");
+                    await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: the description of another span reached through a conditional access on the span, such as
+    /// its parent's: <c>span?.Parent!.StatusDescription</c> is not the description of <c>span</c>.</summary>
+    [Test]
+    public Task DescriptionsOfARelatedSpan_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task Parent(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span?.Parent!.StatusDescription).IsEqualTo("parent failed");
+                }
+
+                public async Task GrandParent(Activity outer)
+                {
+                    await Assert.That(outer?.Parent!.Parent!.StatusDescription).IsEqualTo("grandparent failed");
+                    await Assert.That(outer).HasStatus(ActivityStatusCode.Error);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a parameter of a test that the test writes (in a branch, in a lambda, or through
+    /// <see langword="ref"/>), so its <c>[Arguments]</c> no longer tell what it holds; with nullable reference types off
+    /// the flow state does not tell either.</summary>
+    [Test]
+    public Task TestParametersWrittenInTheTest_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            #nullable disable
+            public class Written
+            {
+                private readonly Activity _span = new("work");
+
+                [Test]
+                [Arguments("Payment declined")]
+                public async Task Reassigned(string expected)
+                {
+                    if (Environment.GetEnvironmentVariable("NO_DESCRIPTION") is not null)
+                    {
+                        expected = null;
+                    }
+
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments("Payment declined")]
+                public async Task InALambda(string expected)
+                {
+                    Action clear = () => expected = null;
+                    clear();
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                [Test]
+                [Arguments("Payment declined")]
+                public async Task ByReference(string expected)
+                {
+                    Clear(ref expected);
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                }
+
+                private static void Clear(ref string text) => text = null;
+            }
+            #nullable restore
+            """], cancellationToken);
+
+    /// <summary>Left alone: a parameter of a test without a block body, and of a local function marked as a test, which
+    /// the analyzer does not look into for writes.</summary>
+    [Test]
+    public Task TestParametersOfTestsWithoutABlockBody_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            public class Bodies
+            {
+                private readonly Activity _span = new("work");
+
+                [Test]
+                [Arguments("Payment declined")]
+                public Task ExpressionBody(string expected) => Check(async () =>
+                {
+                    await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                });
+
+                public async Task Outer()
+                {
+                    await Local("boom");
+
+                    [Test]
+                    [Arguments("Payment declined")]
+                    async Task Local(string expected)
+                    {
+                        await Assert.That(_span).HasStatus(ActivityStatusCode.Error);
+                        await Assert.That(_span.StatusDescription).IsEqualTo(expected);
+                    }
+                }
+
+                private static Task Check(Func<Task> check) => check();
+            }
+            """], cancellationToken);
+
     /// <summary>An <c>[Arguments]</c> that does not compile is read without an exception and proves nothing.</summary>
     [Test]
     public async Task ArgumentsThatDoNotCompile_ProveNothing(CancellationToken cancellationToken)

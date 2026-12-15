@@ -68,8 +68,10 @@ public sealed class ErrorStatusInTwoStepsCodeFixProvider : CodeFixProvider
         return Fix(editor, diagnostics);
     }
 
-    /// <summary>Merges the two statements of each diagnostic. The analyzer reports a statement in one pair at most, so
-    /// the edits do not overlap.</summary>
+    /// <summary>Merges the two statements of each diagnostic, each from the original tree. The edits do not overlap: the
+    /// analyzer reports a statement in one pair at most, and no pair inside another, because each call of a pair has one
+    /// argument, a constant or a read of a local, a parameter, a field or a property, so neither statement can hold a
+    /// lambda with a pair in it.</summary>
     /// <param name="editor">The editor of the document.</param>
     /// <param name="diagnostics">The diagnostics to fix.</param>
     /// <returns>The fixed document.</returns>

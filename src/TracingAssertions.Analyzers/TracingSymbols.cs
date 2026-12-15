@@ -42,6 +42,13 @@ internal sealed class TracingSymbols
         StatusDescription = Member(compilation.GetTypeByMetadataName("System.Diagnostics.Activity"), "StatusDescription");
         BaseTestAttribute = compilation.GetTypeByMetadataName("TUnit.Core.BaseTestAttribute");
         NotInParallelAttribute = compilation.GetTypeByMetadataName("TUnit.Core.NotInParallelAttribute");
+        ParallelGroupAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ParallelGroupAttribute");
+        RepeatAttribute = compilation.GetTypeByMetadataName("TUnit.Core.RepeatAttribute");
+        MatrixDataSourceAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixDataSourceAttribute");
+        MatrixAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixAttribute");
+        MatrixExclusionAttribute = compilation.GetTypeByMetadataName("TUnit.Core.MatrixExclusionAttribute");
+        SkipAttribute = compilation.GetTypeByMetadataName("TUnit.Core.SkipAttribute");
+        ExplicitAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ExplicitAttribute");
         InheritsTestsAttribute = compilation.GetTypeByMetadataName("TUnit.Core.InheritsTestsAttribute");
         ArgumentsAttribute = compilation.GetTypeByMetadataName("TUnit.Core.ArgumentsAttribute");
         DataSourceAttribute = compilation.GetTypeByMetadataName("TUnit.Core.IDataSourceAttribute");
@@ -77,6 +84,31 @@ internal sealed class TracingSymbols
 
     /// <summary>Gets TUnit's <c>NotInParallelAttribute</c>.</summary>
     public INamedTypeSymbol? NotInParallelAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>ParallelGroupAttribute</c>, which runs a test only with the tests of its group.</summary>
+    public INamedTypeSymbol? ParallelGroupAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>RepeatAttribute</c>: <c>[Repeat(n)]</c> runs a test n + 1 times.</summary>
+    public INamedTypeSymbol? RepeatAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>MatrixDataSourceAttribute</c>, which runs a test once per combination of the values of
+    /// its parameters.</summary>
+    public INamedTypeSymbol? MatrixDataSourceAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>MatrixAttribute</c>, which lists the values of a parameter for
+    /// <c>[MatrixDataSource]</c>.</summary>
+    public INamedTypeSymbol? MatrixAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>MatrixExclusionAttribute</c>, which leaves out the combination of a matrix equal to its
+    /// values.</summary>
+    public INamedTypeSymbol? MatrixExclusionAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>SkipAttribute</c>, which skips a test; a class derived from it can decide at run time not
+    /// to.</summary>
+    public INamedTypeSymbol? SkipAttribute { get; }
+
+    /// <summary>Gets TUnit's <c>ExplicitAttribute</c>: TUnit runs such a test only when a filter names it alone.</summary>
+    public INamedTypeSymbol? ExplicitAttribute { get; }
 
     /// <summary>Gets TUnit's <c>InheritsTestsAttribute</c>, with which a class runs the tests of its base classes.</summary>
     public INamedTypeSymbol? InheritsTestsAttribute { get; }
@@ -127,12 +159,13 @@ internal sealed class TracingSymbols
         return operation;
     }
 
-    /// <summary>Gets the receiver of an invocation: the first argument of an extension method, the instance of an
-    /// instance method.</summary>
+    /// <summary>Gets the receiver of an invocation: the argument of the first parameter of an extension method, the
+    /// instance of an instance method. The arguments are in the order they are written, so in a static call with named
+    /// arguments the receiver need not be the first.</summary>
     /// <param name="invocation">The invocation.</param>
     /// <returns>The receiver, or <see langword="null"/> for a static method that is not an extension method.</returns>
     public static IOperation? Receiver(IInvocationOperation invocation)
-        => invocation.TargetMethod.IsExtensionMethod ? invocation.Arguments[0].Value : invocation.Instance;
+        => invocation.TargetMethod.IsExtensionMethod ? Argument(invocation, 0).Value : invocation.Instance;
 
     /// <summary>Gets the argument of <paramref name="invocation"/> for the parameter at <paramref name="ordinal"/>.</summary>
     /// <param name="invocation">The invocation.</param>
@@ -185,12 +218,16 @@ internal sealed class TracingSymbols
     /// <returns>Whether every row of the test gives it a string that is not <see langword="null"/>.</returns>
     public bool IsAlwaysGivenAString(IParameterSymbol parameter)
     {
-        var sources = parameter.ContainingSymbol.GetAttributes()
-            .Where(attribute => _compilation.HasImplicitConversion(attribute.AttributeClass, DataSourceAttribute))
-            .ToList();
+        var sources = parameter.ContainingSymbol.GetAttributes().Where(IsDataSource).ToList();
         return sources.Count > 0
             && sources.TrueForAll(source => Is(source.AttributeClass, ArgumentsAttribute) && GivesAString(source, parameter.Ordinal));
     }
+
+    /// <summary>Whether <paramref name="attribute"/> is a data source of a test, such as <c>[Arguments]</c> or
+    /// <c>[MethodDataSource]</c>: its class implements TUnit's <c>IDataSourceAttribute</c>.</summary>
+    /// <param name="attribute">An attribute of a method or a class.</param>
+    /// <returns>Whether it is a data source.</returns>
+    public bool IsDataSource(AttributeData attribute) => _compilation.HasImplicitConversion(attribute.AttributeClass, DataSourceAttribute);
 
     /// <summary>Whether an <c>[Arguments(...)]</c> holds a string constant, not <see langword="null"/>, at
     /// <paramref name="ordinal"/>. Its one constructor parameter is an array (<c>params object?[]?</c>):

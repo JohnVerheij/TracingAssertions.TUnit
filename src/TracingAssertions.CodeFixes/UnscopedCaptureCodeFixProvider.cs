@@ -69,23 +69,29 @@ public sealed class UnscopedCaptureCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>Scopes the capture of each diagnostic, once per capture: several reads of one capture point at the
-    /// same creation.</summary>
+    /// same creation. A creation can sit inside the argument of another one (in a lambda that the argument holds); the
+    /// outer one is scoped as the inner edit left it, so one fix-all keeps both.</summary>
     /// <param name="editor">The editor of the document.</param>
     /// <param name="diagnostics">The diagnostics to fix.</param>
     /// <returns>The fixed document.</returns>
     private static Document Fix(DocumentEditor editor, ImmutableArray<Diagnostic> diagnostics)
     {
-        foreach (var creation in diagnostics.Select(static diagnostic => diagnostic.AdditionalLocations[0]).Distinct())
-        {
-            var factoryCall = SyntaxLocations.NodeAt<ExpressionSyntax>(editor.OriginalRoot, creation);
-            var scoped = SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(
-                    SyntaxKind.SimpleMemberAccessExpression,
-                    factoryCall.WithoutTrailingTrivia(),
-                    SyntaxFactory.IdentifierName("InCurrentTrace")))
-                .WithTrailingTrivia(factoryCall.GetTrailingTrivia());
-            editor.ReplaceNode(factoryCall, scoped);
-        }
-
-        return editor.GetChangedDocument();
+        var root = editor.OriginalRoot;
+        var factoryCalls = diagnostics
+            .Select(static diagnostic => diagnostic.AdditionalLocations[0])
+            .Distinct()
+            .Select(creation => SyntaxLocations.NodeAt<ExpressionSyntax>(root, creation));
+        return editor.OriginalDocument.WithSyntaxRoot(root.ReplaceNodes(factoryCalls, static (_, rewritten) => Scope(rewritten)));
     }
+
+    /// <summary>Appends <c>.InCurrentTrace()</c> to a factory call, with the call's trailing trivia after it.</summary>
+    /// <param name="factoryCall">The <c>ForSource</c> or <c>ForSources</c> call, with the factory calls inside it already
+    /// scoped.</param>
+    /// <returns>The scoped call.</returns>
+    private static InvocationExpressionSyntax Scope(ExpressionSyntax factoryCall)
+        => SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(
+                SyntaxKind.SimpleMemberAccessExpression,
+                factoryCall.WithoutTrailingTrivia(),
+                SyntaxFactory.IdentifierName("InCurrentTrace")))
+            .WithTrailingTrivia(factoryCall.GetTrailingTrivia());
 }

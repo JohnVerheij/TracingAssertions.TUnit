@@ -156,13 +156,13 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
         }
 
         /// <summary>Records what a reference to a capture local does with it: a read of the whole capture, a scope or a
-        /// use the analyzer cannot follow.</summary>
+        /// use the analyzer cannot follow. A reference inside <see langword="nameof"/> only names the capture.</summary>
         /// <param name="operation">The reference.</param>
         /// <param name="argument">Not used.</param>
         /// <returns><see langword="null"/>.</returns>
         public override object? VisitLocalReference(ILocalReferenceOperation operation, object? argument)
         {
-            if (TracingSymbols.Is(operation.Local.Type, symbols.SpanCapture))
+            if (TracingSymbols.Is(operation.Local.Type, symbols.SpanCapture) && !IsInNameOf(operation))
             {
                 switch (UseOf(operation))
                 {
@@ -199,6 +199,23 @@ public sealed class UnscopedCaptureAnalyzer : DiagnosticAnalyzer
                 IEnumerable<Location> creationLocation = [_unscoped[pair.Value].Syntax.GetLocation()];
                 context.ReportDiagnostic(Diagnostic.Create(TracingDiagnostics.UnscopedCapture, pair.Key.GetLocation(), creationLocation, pair.Value.Name));
             }
+        }
+
+        /// <summary>Whether an operation is inside the argument of <see langword="nameof"/>, which is never
+        /// evaluated.</summary>
+        /// <param name="operation">The operation.</param>
+        /// <returns>Whether a <see langword="nameof"/> holds it.</returns>
+        private static bool IsInNameOf(IOperation operation)
+        {
+            for (var parent = operation.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (parent is INameOfOperation)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>Classifies a reference to a capture by the operation that uses it, past the conversions around it. A

@@ -166,6 +166,63 @@ internal sealed class CodeFixTests
             """,
             cancellationToken);
 
+    /// <summary>A pair inside a lambda that a statement of another pair holds, in its expected description or in the text
+    /// of its <c>Assert.That</c>, is fixed on its own. The other pair is left alone (its description is computed, its
+    /// <c>Assert.That</c> has a second argument), so no merge holds another one and fixing all at once gives the same
+    /// text as one at a time.</summary>
+    [Test]
+    public Task ErrorStatus_PairInsideAnotherPair_OnlyTheInnerIsFixed(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyFixAsync(
+            new ErrorStatusInTwoStepsAnalyzer(),
+            new ErrorStatusInTwoStepsCodeFixProvider(),
+            AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task Check(Activity order, Activity payment)
+                {
+                    await Assert.That(order).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(order.StatusDescription).IsEqualTo(Expected(async () =>
+                    {
+                        {|TRACEA001:await Assert.That(payment).HasStatus(ActivityStatusCode.Error);
+                        await Assert.That(payment.StatusDescription).IsEqualTo("Payment declined");|}
+                    }));
+                    await Assert.That(order, Text(async () =>
+                    {
+                        {|TRACEA001:await Assert.That(payment.StatusDescription).IsEqualTo("Payment declined");
+                        await Assert.That(payment).HasStatus(ActivityStatusCode.Error);|}
+                    })).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(order.StatusDescription).IsEqualTo("Out of stock");
+                }
+
+                private static string Expected(Func<Task> check) => "Out of stock";
+
+                private static string Text(Func<Task> check) => "order";
+            }
+            """,
+            AnalyzerHarness.Usings + """
+            public class Spans
+            {
+                public async Task Check(Activity order, Activity payment)
+                {
+                    await Assert.That(order).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(order.StatusDescription).IsEqualTo(Expected(async () =>
+                    {
+                        await Assert.That(payment).HasErrorStatus("Payment declined");
+                    }));
+                    await Assert.That(order, Text(async () =>
+                    {
+                        await Assert.That(payment).HasErrorStatus("Payment declined");
+                    })).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(order.StatusDescription).IsEqualTo("Out of stock");
+                }
+
+                private static string Expected(Func<Task> check) => "Out of stock";
+
+                private static string Text(Func<Task> check) => "order";
+            }
+            """,
+            cancellationToken);
+
     /// <summary>The reads of the whole capture outside an assertion (<c>FindByOperationName</c>, <c>Captured</c>,
     /// <c>SpanTreeRenderer.Render</c>) lead to the same single edit where the capture is created.</summary>
     [Test]
@@ -273,6 +330,49 @@ internal sealed class CodeFixTests
                         await Assert.That(payments).HasSpanCount(1);
                     }
                 }
+            }
+            """,
+            cancellationToken);
+
+    /// <summary>A capture created inside the argument of another capture's creation is scoped too when every capture of
+    /// the document is fixed at once: the inner creation first, then the outer one around the scoped inner one.</summary>
+    [Test]
+    public Task UnscopedCapture_CreationInsideAnotherCreation_BothAreScoped(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyFixAsync(
+            new UnscopedCaptureAnalyzer(),
+            new UnscopedCaptureCodeFixProvider(),
+            AnalyzerHarness.Usings + """
+            public class OrderTests
+            {
+                [Test]
+                public async Task Places()
+                {
+                    using var outer = SpanCapture.ForSource(Name(() =>
+                    {
+                        using var inner = SpanCapture.ForSource("Shop.Payments");
+                        return {|TRACEA002:inner|}.Captured.Count > 0 ? "Shop.Orders" : "Shop.Refunds";
+                    }));
+                    await Assert.That({|TRACEA002:outer|}).HasSpanCount(1);
+                }
+
+                private static string Name(Func<string> name) => name();
+            }
+            """,
+            AnalyzerHarness.Usings + """
+            public class OrderTests
+            {
+                [Test]
+                public async Task Places()
+                {
+                    using var outer = SpanCapture.ForSource(Name(() =>
+                    {
+                        using var inner = SpanCapture.ForSource("Shop.Payments").InCurrentTrace();
+                        return inner.Captured.Count > 0 ? "Shop.Orders" : "Shop.Refunds";
+                    })).InCurrentTrace();
+                    await Assert.That(outer).HasSpanCount(1);
+                }
+
+                private static string Name(Func<string> name) => name();
             }
             """,
             cancellationToken);
