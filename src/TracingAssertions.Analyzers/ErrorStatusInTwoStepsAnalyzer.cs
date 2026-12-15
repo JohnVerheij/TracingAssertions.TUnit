@@ -66,9 +66,9 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
     /// <param name="isStatus">Whether it asserts the status (<c>HasStatus</c>) rather than the description.</param>
     /// <param name="span">The span expression. An operation's syntax holds no parentheses or <c>!</c> around it, so
     /// <c>(span)</c>, <c>span!</c> and <c>span</c> compare equal.</param>
-    /// <param name="name">The name of the assertion method.</param>
+    /// <param name="assertion">The member access that names the assertion method, on the <c>Assert.That</c> call.</param>
     /// <param name="arguments">The argument list of the assertion method.</param>
-    private sealed class Step(StatementSyntax statement, bool isStatus, SyntaxNode span, SimpleNameSyntax name, ArgumentListSyntax arguments)
+    private sealed class Step(StatementSyntax statement, bool isStatus, SyntaxNode span, MemberAccessExpressionSyntax assertion, ArgumentListSyntax arguments)
     {
         /// <summary>Gets the statement.</summary>
         public StatementSyntax Statement { get; } = statement;
@@ -80,7 +80,10 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         public SyntaxNode Span { get; } = span;
 
         /// <summary>Gets the name of the assertion method.</summary>
-        public SimpleNameSyntax Name { get; } = name;
+        public SimpleNameSyntax Name => assertion.Name;
+
+        /// <summary>Gets the <c>Assert.That</c> call the assertion is called on.</summary>
+        public ExpressionSyntax That => assertion.Expression;
 
         /// <summary>Gets the argument list of the assertion method.</summary>
         public ArgumentListSyntax Arguments { get; } = arguments;
@@ -120,7 +123,7 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
         foreach (var statement in context.Node.ChildNodes().OfType<StatementSyntax>())
         {
             var step = Parse(statement, context.SemanticModel, symbols, context.CancellationToken);
-            if (previous is not null && step is not null && previous.PairsWith(step))
+            if (previous is not null && step is not null && previous.PairsWith(step) && CallsThePackage(previous, step, context.SemanticModel, symbols))
             {
                 Report(context, previous, step);
                 step = null;
@@ -128,6 +131,22 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
             previous = step;
         }
+    }
+
+    /// <summary>Whether the merged statement, bound where the first of the two is, calls the <c>HasErrorStatus</c> of
+    /// TracingAssertions.TUnit. An applicable method of that name that the code declares in an enclosing namespace comes
+    /// first in C#'s lookup and would be called instead, checking something else or nothing.</summary>
+    /// <param name="first">The step of the first statement.</param>
+    /// <param name="last">The step of the statement after it.</param>
+    /// <param name="model">The semantic model of their tree.</param>
+    /// <param name="symbols">The symbols of the compilation.</param>
+    /// <returns>Whether it does.</returns>
+    private static bool CallsThePackage(Step first, Step last, SemanticModel model, TracingSymbols symbols)
+    {
+        var (status, description) = first.IsStatus ? (first, last) : (last, first);
+        var merged = SyntaxFactory.ParseExpression(status.That.ToString() + ".HasErrorStatus" + description.Arguments.ToString());
+        var called = model.GetSpeculativeSymbolInfo(first.Statement.SpanStart, merged, SpeculativeBindingOption.BindAsExpression).Symbol;
+        return TracingSymbols.Is(called?.ContainingType, symbols.SpanAssertions);
     }
 
     /// <summary>Reports a pair, over both statements.</summary>
@@ -174,7 +193,7 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
             ? StatusSpan(call, value, symbols)
             : DescriptionSpan(call, value, assertion.Invocation.ArgumentList, model, symbols, cancellationToken);
         return span is not null && IsFreeOfSideEffects(span)
-            ? new Step(statement, isStatus, span.Syntax, assertion.Access.Name, assertion.Invocation.ArgumentList)
+            ? new Step(statement, isStatus, span.Syntax, assertion.Access, assertion.Invocation.ArgumentList)
             : null;
     }
 
@@ -362,9 +381,10 @@ public sealed class ErrorStatusInTwoStepsAnalyzer : DiagnosticAnalyzer
 
     /// <summary>Whether reading the span <paramref name="operation"/> twice gives the same span without side effects:
     /// a local, a parameter, <see langword="this"/>, or a chain of fields and properties (not indexers) on one of those
-    /// or on a type. A property used as the span is taken to return the same span when read twice: the two statements
-    /// read it twice, the merged statement once. Proving it would leave out nearly every span held in a property,
-    /// <c>Activity.Current</c> among them. A loop, not recursion, so a long chain costs no stack.</summary>
+    /// or on a type, also behind a cast that calls nothing (a user-defined conversion is a call). A property used as the
+    /// span is taken to return the same span when read twice: the two statements read it twice, the merged statement
+    /// once. Proving it would leave out nearly every span held in a property, <c>Activity.Current</c> among them. A loop,
+    /// not recursion, so a long chain costs no stack.</summary>
     /// <param name="operation">The operation.</param>
     /// <returns>Whether it is free of side effects.</returns>
     private static bool IsFreeOfSideEffects(IOperation operation)

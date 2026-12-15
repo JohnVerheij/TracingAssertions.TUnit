@@ -146,18 +146,26 @@ internal sealed class TracingSymbols
     /// <returns>Whether they are equal.</returns>
     public static bool Is(ISymbol? symbol, ISymbol? expected) => SymbolEqualityComparer.Default.Equals(symbol, expected);
 
-    /// <summary>Skips the conversions around an operation.</summary>
+    /// <summary>Skips the conversions around an operation that call nothing (see <see cref="CallsNothing"/>).</summary>
     /// <param name="operation">The operation.</param>
-    /// <returns>The first operation that is not a conversion.</returns>
+    /// <returns>The first operation that is not such a conversion.</returns>
     public static IOperation SkipConversions(IOperation operation)
     {
-        while (operation is IConversionOperation conversion)
+        while (operation is IConversionOperation conversion && CallsNothing(conversion))
         {
             operation = conversion.Operand;
         }
 
         return operation;
     }
+
+    /// <summary>Whether a conversion calls no code that can do something else: a user-defined one calls its operator, and
+    /// one from <see langword="dynamic"/> can call one at run time. An operator that TUnit declares only wraps the value,
+    /// as the one to <c>StringValue</c> does for the <see langword="string"/> given to <c>Assert.That</c>.</summary>
+    /// <param name="conversion">The conversion.</param>
+    /// <returns>Whether it calls nothing, or an operator of TUnit.</returns>
+    private static bool CallsNothing(IConversionOperation conversion)
+        => conversion.OperatorMethod is { } called ? IsTUnitAssertion(called) : conversion.Operand.Type is not IDynamicTypeSymbol;
 
     /// <summary>Gets the receiver of an invocation: the argument of the first parameter of an extension method, the
     /// instance of an instance method. The arguments are in the order they are written, so in a static call with named

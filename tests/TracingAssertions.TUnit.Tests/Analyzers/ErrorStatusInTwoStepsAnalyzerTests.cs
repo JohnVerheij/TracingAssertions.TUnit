@@ -527,6 +527,82 @@ internal sealed class ErrorStatusInTwoStepsAnalyzerTests
             }
             """], cancellationToken);
 
+    /// <summary>Left alone: a span read through a user-defined conversion, or through one from <see langword="dynamic"/>,
+    /// which can call one. The two statements make the call twice and can assert two spans, the merged statement makes it
+    /// once. A reference cast calls nothing, so a span read through one is reported.</summary>
+    [Test]
+    public Task SpansReadThroughAConversionOperator_AreLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + Helpers + """
+            public sealed class Work
+            {
+                public static explicit operator Holder(Work work) => new();
+            }
+
+            public class Spans
+            {
+                public async Task Test(Work work, object held, dynamic late)
+                {
+                    await Assert.That(((Holder)late).Span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(((Holder)late).Span.StatusDescription).IsEqualTo("boom");
+                    await Assert.That(((Holder)work).Span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(((Holder)work).Span.StatusDescription).IsEqualTo("boom");
+                    {|TRACEA001:await Assert.That(((Holder)held).Span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(((Holder)held).Span.StatusDescription).IsEqualTo("boom");|}
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a pair where the merged statement would call another <c>HasErrorStatus</c>, one the project
+    /// declares in an enclosing namespace, which C# picks before the one of TracingAssertions.TUnit, so the merged
+    /// statement would check something else or nothing.</summary>
+    [Test]
+    public Task OwnHasErrorStatus_IsLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            namespace Own
+            {
+                public static class OwnAssertions
+                {
+                    public static Task HasErrorStatus(this TUnit.Assertions.Core.IAssertionSource<Activity> source, string description)
+                        => Task.CompletedTask;
+                }
+
+                public class Spans
+                {
+                    public async Task Test(Activity span)
+                    {
+                        await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                        await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                    }
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>Left alone: a pair where the merged statement would not compile, because a namespace the file imports
+    /// declares a <c>HasErrorStatus</c> that fits as well as the one of TracingAssertions.TUnit.</summary>
+    [Test]
+    public Task AmbiguousHasErrorStatus_IsLeftAlone(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new ErrorStatusInTwoStepsAnalyzer(), [AnalyzerHarness.Usings + """
+            using Other;
+
+            namespace Other
+            {
+                public static class OtherAssertions
+                {
+                    public static Task HasErrorStatus(this TUnit.Assertions.Core.IAssertionSource<Activity> source, string description, string? text = null)
+                        => Task.CompletedTask;
+                }
+            }
+
+            public class Spans
+            {
+                public async Task Test(Activity span)
+                {
+                    await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+                    await Assert.That(span.StatusDescription).IsEqualTo("boom");
+                }
+            }
+            """], cancellationToken);
+
     /// <summary>Left alone: an expected description that reads a static field that is not a constant. Its first read can
     /// run the static constructor or the field initializers of its type. <c>HasErrorStatus</c> evaluates the description
     /// before it checks the status, so one that changes the span, such as one that resets its status, would turn a

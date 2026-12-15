@@ -514,7 +514,8 @@ What counts as the two steps:
   `span!.StatusDescription` and `span?.StatusDescription` are the description of `span`;
   `span?.Parent!.StatusDescription` is the parent's. `_span` and `this._span` are different text and do not pair.
   A property used as the span, such as `Activity.Current`, is taken to return the same span when read twice: the two
-  statements read it twice, the fix reads it once.
+  statements read it twice, the fix reads it once. A cast in it counts when it calls nothing (`((Holder)held).Span`); a
+  user-defined conversion is a call.
 - **The description** is the one positional argument of TUnit's `IsEqualTo`, a string known not to be `null`:
   `HasErrorStatus` throws `ArgumentNullException` on `null`, where `IsEqualTo(null)` passes on a span without a
   description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` (with
@@ -542,8 +543,10 @@ string, or that the test assigns or has no block body to look into), a descripti
 `await`, an interpolated string, a concatenation or a cast that is not a constant), or reads a property (a static
 property, `span.DisplayName`, a field of a property) or a static field (a `static readonly` field, `string.Empty`; a
 `const` is reported), and a span that a second read could change, such as `capture.FindByOperationName("order.place")`
-or `spans[0]`: read it into a local first. A `HasStatus` or `IsEqualTo` that is not TracingAssertions' or TUnit's, and
-an `Assert.That` that is not TUnit's, are not looked at.
+or `spans[0]`: read it into a local first. Also left alone: a pair whose merged statement would call another
+`HasErrorStatus`, such as one the project declares in an enclosing namespace, which C# picks before the one of this
+package. A `HasStatus` or `IsEqualTo` that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not
+TUnit's, are not looked at.
 
 The fix keeps the `Assert.That(...)` of the `HasStatus` statement and its type arguments, takes the argument of the
 `IsEqualTo`, and puts the statement where the first of the two was, with the comments before the first and after the
