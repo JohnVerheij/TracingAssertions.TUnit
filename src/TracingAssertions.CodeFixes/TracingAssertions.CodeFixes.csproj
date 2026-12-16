@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The code fixes of the TracingAssertions analyzers: TRACEA001 merges the two statements into one HasErrorStatus,
+    TRACEA002 scopes the capture with InCurrentTrace(). A code fix needs the Workspaces API, which only an IDE or another
+    workspace host loads, so it lives in an assembly of its own (the analyzers reference no Workspaces assembly, Roslyn
+    rule RS1038). It ships next to the analyzers in the TracingAssertions.TUnit package under analyzers/dotnet/cs.
+    netstandard2.0 and Microsoft.CodeAnalysis.CSharp.Workspaces 4.12.0 for the same reason as the analyzers: the oldest
+    supported SDK and IDE load it.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>TracingAssertions.CodeFixes</RootNamespace>
+    <AssemblyName>TracingAssertions.CodeFixes</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <!-- The version of the packages that ship it, as for the analyzers. -->
+    <Version>0.6.0</Version>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Symbols inside the DLL, as for the analyzers: the package's symbol package holds only lib/ assemblies. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Alphabetical per dpfa Proj0015. Microsoft.CodeAnalysis.CSharp is named although Workspaces brings it: the
+         analyzer project references it with PrivateAssets, and without a reference of its own here restore leaves it out
+         of this project's graph. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" VersionOverride="4.12.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" VersionOverride="4.12.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The diagnostic IDs the fixes fix. Both DLLs ship side by side, so the reference resolves where the fixes load. -->
+    <ProjectReference Include="../TracingAssertions.Analyzers/TracingAssertions.Analyzers.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The fixes edit syntax through the Workspaces API; the banned list keeps reflection out of them too. -->
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)../../BannedSymbols.txt" />
+  </ItemGroup>
+
+</Project>

@@ -26,7 +26,7 @@ No OpenTelemetry SDK, no exporter pipeline, and no NuGet runtime dependency (`Sy
 dotnet add package TracingAssertions
 ```
 
-TUnit users install the adapter [`TracingAssertions.TUnit`](https://www.nuget.org/packages/TracingAssertions.TUnit/) instead; it brings this core transitively.
+TUnit users install the adapter [`TracingAssertions.TUnit`](https://www.nuget.org/packages/TracingAssertions.TUnit/) instead; it brings this core transitively, and it ships the [analyzers](https://tracingassertions.dev/#analyzers) (v0.6.0+), which this core does not.
 
 ## License
 

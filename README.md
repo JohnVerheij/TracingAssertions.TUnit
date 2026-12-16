@@ -34,6 +34,7 @@ TUnit-native OpenTelemetry distributed-tracing assertions for .NET tests. Fluent
 - [Durations](#durations)
 - [Entry points](#entry-points)
 - [Failure diagnostics](#failure-diagnostics)
+- [Analyzers](#analyzers)
 - [Compared with other ways to test spans](#compared-with-other-ways-to-test-spans)
 - [Design notes](#design-notes)
 - [Stability intent (pre-1.0)](#stability-intent-pre-10)
@@ -61,6 +62,8 @@ surface:
   `[GenerateAssertion]`.
 - A span lookup that fails with the captured spans and hands back the span, child-span and duration
   assertions, and a renderer that prints the captured spans as a tree.
+- Analyzers with code fixes for test code: an error status checked in two steps, and a whole capture
+  asserted in a test that may run in parallel.
 
 The framework-agnostic `TracingAssertions` core ships separately so non-TUnit consumers can reuse the capture.
 
@@ -81,7 +84,7 @@ dotnet add package TracingAssertions
 | Package | Purpose | Depends on |
 |---|---|---|
 | [`TracingAssertions`](https://www.nuget.org/packages/TracingAssertions/) | Framework-agnostic core: the `SpanCapture` listener-backed capture type and the `SpanTreeRenderer` | BCL only |
-| [`TracingAssertions.TUnit`](https://www.nuget.org/packages/TracingAssertions.TUnit/) | TUnit adapter: fluent `Assert.That(span)` and `Assert.That(capture)` assertions | `TracingAssertions` + `TUnit.Assertions` + `TUnit.Core` |
+| [`TracingAssertions.TUnit`](https://www.nuget.org/packages/TracingAssertions.TUnit/) | TUnit adapter: fluent `Assert.That(span)` and `Assert.That(capture)` assertions, and the [analyzers](#analyzers) with their code fixes | `TracingAssertions` + `TUnit.Assertions` + `TUnit.Core` |
 
 Install `TracingAssertions.TUnit` for TUnit test projects; `TracingAssertions` comes transitively.
 Adapters for other test frameworks (NUnit, xUnit, MSTest) are not planned; the family targets TUnit.
@@ -255,10 +258,14 @@ await Assert.That(capture).HasNoSpan("order.refund");
 
 Without `InCurrentTrace()`, assertions scoped to the test's root (`ChildrenOf(root)`) are unaffected, and so are
 lookups by a tag value that only this test uses (`FindByOperationNameAndTag("order.place", "order.id", orderId)`).
-Assertions over the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`) and `FindByOperationName`
-can see another test's spans: scope the capture, or serialize the tests that emit on the source with a keyed
+Assertions over the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`), `FindByOperationName` and
+`SpanTreeRenderer.Render(capture)` can see another test's spans: scope the capture, or serialize the tests that emit
+on the source with a keyed
 constraint such as `[NotInParallel("Shop.Orders")]`, on every test that runs the code, not only on the tests that
 capture.
+
+*(v0.6.0+)* The analyzer [`TRACEA002`](#tracea002) points out a read of the whole capture on a capture that is not
+scoped, in a test that may run in parallel, and its code fix adds `InCurrentTrace()` where the capture is created.
 
 ## Root spans and the test runner
 
@@ -458,6 +465,242 @@ the same as any other TUnit assertion (it is inherited from the base assertion t
 await Assert.That(span).HasTagValue("process.id", workerId).Because("the worker stamps its pid");
 ```
 
+## Analyzers
+
+*(v0.6.0+)* The TracingAssertions.TUnit package ships two analyzers for test code, each with a code fix. Both rules
+are information: the IDE shows them as suggestions with a light bulb for the fix, they do not appear in build output,
+and they do not fail a build that treats warnings as errors. Raise a rule in `.editorconfig` to enforce it (see
+[Configuring the rules](#configuring-the-rules)). Each diagnostic links to its section below.
+
+| Rule | Severity | Reports | Code fix |
+|---|---|---|---|
+| [`TRACEA001`](#tracea001) | Info | `HasStatus(ActivityStatusCode.Error)` and an `IsEqualTo` on the `StatusDescription` of the same span, in two adjacent statements | One `HasErrorStatus(description)` |
+| [`TRACEA002`](#tracea002) | Info | A read of the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`, `FindByOperationName`, `SpanTreeRenderer.Render`) on a capture that is not scoped to the test's trace, in a test that may run in parallel | `.InCurrentTrace()` where the capture is created |
+
+The package is for test projects only, so the rules read every file of a project that references it; generated code
+is left out. They ship in the adapter, not in the core: they guard its assertions, so a project that references only
+`TracingAssertions` gets none.
+
+### TRACEA001
+
+**Error status checked in two steps** (Info). Reports two statements next to each other that assert the error status
+of one span and its description, in either order:
+
+```csharp
+using System.Diagnostics;
+
+// Reported.
+await Assert.That(span).HasStatus(ActivityStatusCode.Error);
+await Assert.That(span.StatusDescription).IsEqualTo("Payment declined");
+```
+
+The fix makes them one statement:
+
+```csharp
+await Assert.That(span).HasErrorStatus("Payment declined");
+```
+
+`HasErrorStatus` *(v0.5.0+)* checks the status `Error` and the description in one assertion, ordinally, as TUnit's
+`IsEqualTo` compares strings, so for a description that is not `null` the test checks the same thing, and the rule
+reports only such descriptions; its failure names the status and the description the span had.
+
+What counts as the two steps:
+
+- **Next to each other** in a block or a `case` section, with nothing but white space and line breaks inside them and
+  between them. A comment or a directive inside either statement or between them leaves them alone, so the fix loses
+  nothing; the comments before the first statement and after the last are kept.
+- **The same span**, written the same way in both: a local, a parameter, `this`, or a field or property (not an
+  indexer) of one of those or of a type. The parentheses and the `!` around it do not count, and
+  `span!.StatusDescription` and `span?.StatusDescription` are the description of `span`;
+  `span?.Parent!.StatusDescription` is the parent's. `_span` and `this._span` are different text and do not pair.
+  A property used as the span, such as `Activity.Current`, is taken to return the same span when read twice: the two
+  statements read it twice, the fix reads it once. A cast in it counts when it calls nothing (`((Holder)held).Span`); a
+  user-defined conversion is a call.
+- **The description** is the one positional argument of TUnit's `IsEqualTo`, a string known not to be `null`:
+  `HasErrorStatus` throws `ArgumentNullException` on `null`, where `IsEqualTo(null)` passes on a span without a
+  description. Known means a constant that is not `null`, or a value the nullable analysis sees as not `null` without a
+  `!` on it, which only silences the compiler (with nullable reference types off it sees nothing, so a local or a
+  parameter of another method does not count). The rule takes that analysis as given: it does not see a `null!` stored
+  in a local or a field that is declared not to hold `null`. A
+  parameter of a test counts only when every data source of the test is an `[Arguments]` with a string at the
+  parameter's position and the test, which has a block body, never assigns the parameter (also not in a lambda or
+  through `ref` or `out`), also with nullable reference types off: the parameter's type says nothing of what
+  `[Arguments(null)]` or a `[MethodDataSource]` passes.
+- **A description that is read, not computed**: a constant, a local, a parameter, or an instance field (of `this`, or
+  of a local, a parameter or another instance field), with no property anywhere in it, not even one of the span, no
+  static field that is not a constant, and no cast. `HasErrorStatus` evaluates it before it checks the status and reads
+  the description, where the two statements evaluate it after the first check, so code that runs there and changes the
+  span could pass in two statements and fail in one: a call or a property getter that resets its status, or a static
+  constructor that does, which the first read of a static field can run.
+- **One argument** to each call: a second argument of `Assert.That` or `HasStatus`, the text the failure message shows
+  for the value (`Assert.That(span, "the order span")`), leaves the two statements alone.
+- **Nothing chained** after either assertion.
+
+Left alone: another status, a status held in a variable, two different spans, a statement, a comment or a directive
+between the two or inside either of them, a chain (`.And.HasTag(...)`, `.IgnoringCase()`, `.Because(...)`), an
+`Assert.That` or `HasStatus` with a second argument, an `IsEqualTo` with a comparison, a comparer or a named argument,
+a description that may be `null` (a `null` constant, a value with nullable reference types off, a `string?` value, a
+parameter of a test that another data source than `[Arguments]` feeds, that an `[Arguments]` gives `null` or no
+string, or that the test assigns or has no block body to look into), a description that is computed (a call, an
+`await`, an interpolated string, a concatenation or a cast that is not a constant), or reads a property (a static
+property, `span.DisplayName`, a field of a property) or a static field (a `static readonly` field, `string.Empty`; a
+`const` is reported), and a span that a second read could change, such as `capture.FindByOperationName("order.place")`
+or `spans[0]`: read it into a local first. Also left alone: a pair whose merged statement would call another
+`HasErrorStatus`, such as one the project declares in an enclosing namespace, which C# picks before the one of this
+package. A `HasStatus` or `IsEqualTo` that is not TracingAssertions' or TUnit's, and an `Assert.That` that is not
+TUnit's, are not looked at.
+
+The fix keeps the `Assert.That(...)` of the `HasStatus` statement and its type arguments, takes the argument of the
+`IsEqualTo`, and puts the statement where the first of the two was, with the comments before the first and after the
+last.
+
+### TRACEA002
+
+**Whole capture read in a test that may run in parallel** (Info). A capture listens process-wide: until it is scoped,
+it collects the spans of every trace on its sources, those that tests running at the same time emit included, so a
+read of the whole capture can pass, fail or return a span because of another test. Reports the capture at each read of
+the whole capture:
+
+- `Assert.That(capture)` followed by `HasSpan`, `HasNoSpan` or `HasSpanCount` (also after `.And` or `.Or`, once per
+  `Assert.That`);
+- `capture.Captured`, `capture.FindByOperationName(...)` and `SpanTreeRenderer.Render(capture)`, which read every span
+  of the capture the same way: `FindByOperationName` returns the first span of that name, which can be another
+  test's, and `Render` prints them all;
+
+when
+
+- the capture is a `using` local of the same method, declared as a `SpanCapture` (or with `var`) and created with
+  `SpanCapture.ForSource(name)` or `SpanCapture.ForSources(names)`, and the method neither calls `InCurrentTrace()` on it nor hands it on (see Left
+  alone below);
+- the method is a TUnit test (`[Test]`) that TUnit may run at the same time as other tests: no `[NotInParallel]` on the
+  method, on the method it overrides, on its class or a base class of it, or on the assembly, and no `[ParallelGroup]`
+  that it has to itself (see below), and that TUnit runs with others: no `[Skip]` or `[Explicit]` on it, the method it
+  overrides, its class, a base class or the assembly (a class derived from `[Skip]` can decide at run time not to
+  skip, so it does not count; TUnit 1.92.1 runs an `[Explicit]` test only when the filter matches explicit tests and no
+  others, so never together with ordinary tests. Explicit tests that one filter matches can overlap each other; the
+  rule leaves that out, as such a run is started by hand). A test of an abstract class
+  runs only in the classes that inherit it with `[InheritsTests]` and do not override it, under their attributes, so
+  it is reported unless every such class of the project keeps it apart that way. TUnit 1.92.1 does not run the test in
+  a class that overrides it: an override with `[Test]` is a test of that class, and one without it runs as no test at
+  all. So when every inheriting class overrides the test, it never runs. It is also reported when the project has no
+  inheriting class, because the analyzer cannot see how the test runs.
+
+```csharp
+// Reported at both assertions.
+using var capture = SpanCapture.ForSource("Shop.Orders");
+
+OrderService.Place(42);
+
+await Assert.That(capture).HasSpanCount(1);
+await Assert.That(capture).HasNoSpan("order.refund");
+```
+
+The fix scopes the capture where it is created, so every read of it is scoped at once:
+
+```csharp
+using var capture = SpanCapture.ForSource("Shop.Orders").InCurrentTrace();
+```
+
+`InCurrentTrace()` keeps only the spans of the current trace: the trace of the activity that is current when it is
+called (inside a TUnit test, the test's own while TUnit's HTML report is on, the default), or, when none is, of a root
+activity that the capture starts and stops when it is disposed. The spans of other traces, such as those of a test
+running in parallel on the same source, are left out, and the capture stops sampling them. What is in the trace and
+what is not is under [Parallel tests](#parallel-tests). The fix does not go on the assertion
+(`Assert.That(capture.InCurrentTrace())`): a second call on the same capture throws, and a call after the work, when
+no activity is current, starts a new trace that holds none of the spans the work emitted.
+
+What TUnit 1.92.1 runs in parallel, as the rule reads it:
+
+- **`[NotInParallel]`** counts on the test method, the methods it overrides, its class and the base classes, and the
+  assembly, as TUnit reads it from there. A `[NotInParallel]` on a class around the test's class does not count:
+  TUnit does not read it, and such a test runs at the same time as the others.
+- **A keyed `[NotInParallel("Shop.Orders")]`** counts too, but it does not take the test out of the parallel run: it
+  keeps the test from overlapping with the tests that carry the same key. The rule trusts the advice under
+  [Parallel tests](#parallel-tests): put the key on every test that emits on the source, and those tests do not overlap.
+  A test without the key that runs the same code can still put spans into the capture.
+- **`[ParallelGroup("orders")]`** counts when the test has its group to itself. TUnit runs each group after the tests
+  without a constraint and the keyed ones, one group after another, so a test in a group overlaps only the other tests
+  of its group. A test's group is its nearest `[ParallelGroup]`: the one on the method (or a method it overrides), else
+  on its class, else on a base class, else on the assembly. The group is the test's own when no other test of the
+  project has the same nearest group, leaving out tests with `[NotInParallel]` (TUnit runs the tests of a group that
+  also have `[NotInParallel]` after every plain group), skipped and `[Explicit]` tests, which do not run with it, and a
+  base test that the class running it overrides, with `[Test]` or without (TUnit runs neither in that class; an
+  override with `[Test]` counts as a test of the class), and the test runs once. It runs more than once with the nearest
+  `[Repeat(n)]` above 0 (n + 1 runs), with more than one data source on the method or on its class (two `[Arguments]`
+  rows, say), with a `[MatrixDataSource]` or `[PairwiseDataSource]` of more than one row on the method or on its class,
+  and as the test of an abstract class that two classes inherit. The rows are the combinations of the values that the
+  parameters' `[Matrix(...)]` list (a value listed twice counts twice, unless `Excluding` is given) or, for a `bool` or
+  enum parameter without listed values, of every value of its type, less those equal to a `[MatrixExclusion]`. A single
+  `[MethodDataSource]`, and the values of `[MatrixRange]`, `[MatrixMethod]` or another class derived from `[Matrix]`,
+  count as one run: the analyzer cannot count those rows. An attribute derived from `[ParallelGroup]` can give its base
+  class any key, so the rule does not know its group: a test with one does not count as alone, and neither does any
+  other test of the project while there is one.
+- **`[ParallelLimiter<...>]`** does not count: it caps how many tests run at once, and the test still runs at the same
+  time as tests without a constraint.
+- **A test that a class inherits with `[InheritsTests]`** runs under the attributes of that class, also when it comes
+  from a generic abstract class.
+
+The rule is information, not a warning, because the analyzer cannot see whether other tests emit on the same sources
+(a test whose source is its own, such as a source name no other test uses, is not affected), or whether a test works
+outside its own trace on purpose. For such a test the fix is wrong: the scoped capture leaves the spans of the other
+trace out, so `HasSpan` and `HasSpanCount(n)` fail, and `HasNoSpan` and `HasSpanCount(0)` pass because they then
+cover only the test's trace. Keep the capture unscoped and suppress the rule (or serialize the tests with
+`[NotInParallel]`) when the spans come from:
+
+- **an explicit parent context or a new root:** `source.StartActivity("op", kind, parentContext)` with a context of
+  another trace, such as a new root context
+  `new ActivityContext(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom(), ActivityTraceFlags.None)`, or a
+  span started after `Activity.Current = null`;
+- **a message consumer** that starts a new root for each message, or continues the trace the message carries;
+- **Microsoft's `WebApplicationFactory` client**, which does not send the trace (TUnit's `TestWebApplicationFactory`
+  does);
+- **work queued without the execution context:** `ThreadPool.UnsafeQueueUserWorkItem`, or a thread started under
+  `ExecutionContext.SuppressFlow()`;
+- **a check that spans share a trace** (`SharesTraceWith`), which cannot fail on a capture that keeps one trace.
+
+The scoped creation also throws when the current activity uses hierarchical ids, which carry no trace id: on a capture
+not yet scoped, `InCurrentTrace()` disposes the capture and throws `InvalidOperationException` when `Activity.Current`
+is not a W3C activity, for example under a parent started with `SetIdFormat(ActivityIdFormat.Hierarchical)`, or with
+`Activity.DefaultIdFormat = ActivityIdFormat.Hierarchical` and `Activity.ForceDefaultIdFormat = true`. With no current
+activity it starts a W3C root and does not throw.
+
+Left alone: a capture scoped where it is created or later in the method (`capture.InCurrentTrace();` or
+`capture?.InCurrentTrace();`); a capture created with a sampling overload, `ForSource(name, sampling)` or
+`ForSources(sampling, names)`, since a test that picks the sampling result usually starts its spans outside the
+test's trace, where the chosen result takes effect (see Sampling under
+[Root spans and the test runner](#root-spans-and-the-test-runner)); a capture whose
+creation the analyzer does not see (a field, a parameter, the result of a helper, a local without `using`) or that is
+held as another type (`using IDisposable capture = ...`); a capture
+the method hands on, because a helper could scope it: passed to a method that is not TUnit's or TracingAssertions',
+copied to another variable, or used in any other way than a member access or such a call; reads of a part of the
+capture: `HasSpanWithTag` and `FindByOperationNameAndTag` (lookups that other tests do not affect when the tag value
+is the test's own), `ChildrenOf(root)`, `HasChildSpan` and `HasChildSpanCount`; a name taken with `nameof`; a method
+that is not a test; a test that TUnit skips, never runs with ordinary tests (`[Explicit]`) or never runs (every class that inherits it
+overrides it); and a test that
+`[NotInParallel]` or a `[ParallelGroup]` of its own keeps apart as described above.
+
+### Configuring the rules
+
+The severities go in an `.editorconfig`, as for any analyzer. A section path with a folder in it is relative to the
+folder of the `.editorconfig` file, so this one belongs in the `.editorconfig` at the repository root:
+
+```ini
+# The root .editorconfig. Every test project: the error status in one step, captures scoped.
+[tests/**.cs]
+dotnet_diagnostic.TRACEA001.severity = warning
+dotnet_diagnostic.TRACEA002.severity = warning
+```
+
+In an `.editorconfig` in a test project's own folder, `[*.cs]` covers that project; `none` turns a rule off. A
+`dotnet_analyzer_diagnostic.severity = warning` line makes every analyzer rule that is enabled by default and has no
+more specific severity entry a warning, these two included, so `TreatWarningsAsErrors` then fails on them unless
+`dotnet_diagnostic.TRACEA001.severity = suggestion` (and the same for `TRACEA002`) sets them back: an entry for one
+rule (`dotnet_diagnostic.<ID>.severity`) or for its category (`dotnet_analyzer_diagnostic.category-<Category>.severity`)
+takes precedence over the blanket one. A rule that is off by default stays off under the blanket line until a
+`dotnet_diagnostic.<ID>.severity` entry turns it on. `AnalysisMode=All` alone does not raise these two: it sets the
+severities of the .NET analyzers' own rules. A single intended case takes a `#pragma warning disable TRACEA002` around
+it, with a comment that says why.
+
 ## Compared with other ways to test spans
 
 Checked on 2026-11-13.
@@ -507,7 +750,8 @@ assertions plus capture-level `HasSpan`. Shipped in **0.2.0**: `HasKind`, `IsRoo
 Shipped since: the span lookup that hands back the span (`HasSpanWithTag`), the child-span and duration
 assertions, the tree renderer with the tree in every capture-level failure, failure texts that state
 the expectation once, and relationships that work with hierarchical activity IDs. Shipped in **0.5.0**: a
-capture scoped to the test's trace (`InCurrentTrace`) and `HasErrorStatus(description)`.
+capture scoped to the test's trace (`InCurrentTrace`) and `HasErrorStatus(description)`. Shipped in **0.6.0**:
+the first [analyzers](#analyzers), `TRACEA001` and `TRACEA002`, each with a code fix.
 
 Deferred (no current demand): span links and baggage, multi-level child-chain matchers, and type-aware
 (non-`ToString`) tag matching.

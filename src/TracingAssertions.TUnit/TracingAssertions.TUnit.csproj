@@ -11,11 +11,11 @@
     <IsPackable>true</IsPackable>
     <PackageId>TracingAssertions.TUnit</PackageId>
     <ProductName>TracingAssertions.TUnit</ProductName>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <Authors>John Verheij</Authors>
     <Copyright>Copyright (c) 2026 John Verheij</Copyright>
-    <Description>TUnit-native OpenTelemetry distributed-tracing (Activity / span) assertions for .NET tests: fluent Assert.That(span) entry points for operation name, tags, status, kind, events, duration, child spans, and parent/child, root and same-trace relationships, plus Assert.That(capture) checks for span presence, count and lookup by tag (the lookup returns the span). Span capture is a raw ActivityListener over an ActivitySource. Builds on the TracingAssertions framework-agnostic core. AOT-compatible, trimmable, no runtime reflection in the assertion path, and no NuGet dependencies beyond TUnit and the TracingAssertions core.</Description>
-    <PackageTags>tunit;assertions;testing;tracing;opentelemetry;activity;distributed-tracing;spans;dotnet;aot</PackageTags>
+    <Description>TUnit-native OpenTelemetry distributed-tracing (Activity / span) assertions for .NET tests: fluent Assert.That(span) entry points for operation name, tags, status, kind, events, duration, child spans, and parent/child, root and same-trace relationships, plus Assert.That(capture) checks for span presence, count and lookup by tag (the lookup returns the span). Span capture is a raw ActivityListener over an ActivitySource. Ships analyzers with code fixes for test code: an error status checked in two steps, and a whole capture read in a test that may run in parallel. Builds on the TracingAssertions framework-agnostic core. AOT-compatible, trimmable, no runtime reflection in the assertion path, and no NuGet dependencies beyond TUnit and the TracingAssertions core.</Description>
+    <PackageTags>tunit;assertions;testing;tracing;opentelemetry;activity;distributed-tracing;spans;analyzers;dotnet;aot</PackageTags>
     <PackageProjectUrl>https://tracingassertions.dev</PackageProjectUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -35,7 +35,7 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <!-- ApiCompat baseline: pins to the previous shipped version so binary breaks are caught at pack time. -->
-    <PackageValidationBaselineVersion>0.4.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>0.5.0</PackageValidationBaselineVersion>
     <EnablePackageValidation>true</EnablePackageValidation>
     <EnableStrictModeForCompatibleFrameworksInPackage>true</EnableStrictModeForCompatibleFrameworksInPackage>
     <EnableStrictModeForBaselineValidation>true</EnableStrictModeForBaselineValidation>
@@ -78,6 +78,26 @@
          comment for the full rationale; the file is shared across both src projects. -->
     <AdditionalFiles Include="$(MSBuildThisFileDirectory)../../BannedSymbols.txt" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The analyzers and their code fixes ship in this package under analyzers/dotnet/cs, where the compiler and the IDE
+         of every consuming project load them: the rules guard this package's assertions, so a project with only the
+         core gets none. The family's package analyzer rejects a project reference to a Roslyn component (dpfa
+         Proj1300), so pack takes the built files by path; the target below builds them first. -->
+    <None Include="../TracingAssertions.Analyzers/bin/$(Configuration)/netstandard2.0/TracingAssertions.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="../TracingAssertions.CodeFixes/bin/$(Configuration)/netstandard2.0/TracingAssertions.CodeFixes.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+
+  <!-- A pack that builds (dotnet pack without no-build, a solution-level pack too) restores and builds the analyzers and
+       the code fixes before it collects the package files, so the DLLs it packs are current and present on a clean tree.
+       The restore comes first, in an evaluation of its own (the session property is what restore itself sets): a pack of
+       this project alone restores only this project, as they are not project references. Building the code fixes builds
+       the analyzers they reference. A no-build pack, as in CI after the solution build, takes the built files. The
+       global properties of this project pass on, so a solution build reuses its own build of them. -->
+  <Target Name="BuildTracingAnalyzers" BeforeTargets="GenerateNuspec" Condition="'$(NoBuild)' != 'true'">
+    <MSBuild Projects="../TracingAssertions.CodeFixes/TracingAssertions.CodeFixes.csproj" Targets="Restore" Properties="MSBuildRestoreSessionId=$([System.Guid]::NewGuid())" />
+    <MSBuild Projects="../TracingAssertions.CodeFixes/TracingAssertions.CodeFixes.csproj" Targets="Build" />
+  </Target>
 
   <ItemGroup>
     <!-- The tests give the count decision a snapshot of their own: the state a race produces, which no test can time. -->

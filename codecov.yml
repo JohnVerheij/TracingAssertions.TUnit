@@ -8,8 +8,8 @@
 # the report as "Unusable" and reports 0%.
 #
 # The ignore list below restricts measurement to source we actually maintain in
-# src/TracingAssertions/ and src/TracingAssertions.TUnit/, which is the only thing
-# whose coverage we care about.
+# src/ (the core, the adapter, and the analyzers and code fixes it ships), which is
+# the only thing whose coverage we care about.
 
 coverage:
   status:

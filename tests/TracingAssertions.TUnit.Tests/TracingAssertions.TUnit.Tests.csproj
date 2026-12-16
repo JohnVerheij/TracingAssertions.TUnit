@@ -12,6 +12,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Alphabetical per dpfa Proj0015. The analyzer tests compile snippets with Roslyn, run the analyzers on them and
+         apply the code fixes in a workspace. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
 
@@ -22,6 +25,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The analyzers run on this project (Analyzer) and its tests drive them directly (the referenced assembly); the
+         tests apply the code fixes, which only a workspace loads. -->
+    <ProjectReference Include="../../src/TracingAssertions.Analyzers/TracingAssertions.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <ProjectReference Include="../../src/TracingAssertions.CodeFixes/TracingAssertions.CodeFixes.csproj" />
     <ProjectReference Include="../../src/TracingAssertions.TUnit/TracingAssertions.TUnit.csproj" />
   </ItemGroup>
 

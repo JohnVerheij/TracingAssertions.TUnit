@@ -8,7 +8,7 @@
 
 > Part of the **[DotNetAssertions](https://dotnetassertions.dev)** family of assertion extensions for TUnit.
 
-TUnit-native OpenTelemetry distributed-tracing (`Activity` / span) assertions for .NET tests. Fluent entry points over TUnit's `Assert.That(...)` pipeline for asserting on captured spans. AOT-compatible, trimmable, no runtime reflection in the assertion path.
+TUnit-native OpenTelemetry distributed-tracing (`Activity` / span) assertions for .NET tests. Fluent entry points over TUnit's `Assert.That(...)` pipeline for asserting on captured spans, and [analyzers](#analyzers) with code fixes for test code. AOT-compatible, trimmable, no runtime reflection in the assertion path.
 
 ## What ships
 
@@ -75,6 +75,22 @@ the `ParentId`, `Id` and `RootId`; a hierarchical span is never related to a W3C
 [worked example](https://github.com/JohnVerheij/TracingAssertions.TUnit#worked-example-one-operation-two-spans)
 shows the pattern; the [GitHub README](https://github.com/JohnVerheij/TracingAssertions.TUnit#readme)
 has the full reference.
+
+## Analyzers
+
+This package ships two analyzers for test code, each with a code fix (since v0.6.0). Both are information: the IDE
+shows them as suggestions, they do not appear in build output, and they do not fail a build that treats warnings as
+errors, unless `dotnet_analyzer_diagnostic.severity = warning` raises them: that line makes every analyzer rule that
+is enabled by default and has no more specific severity entry a warning. Set them back with
+`dotnet_diagnostic.TRACEA001.severity = suggestion`, the same for `TRACEA002`: an entry for one rule takes precedence
+over the blanket one. Raise a rule in `.editorconfig` to enforce it (`dotnet_diagnostic.TRACEA002.severity = warning`).
+
+| Rule | Severity | Reports | Code fix |
+|---|---|---|---|
+| `TRACEA001` | Info | `HasStatus(ActivityStatusCode.Error)` and an `IsEqualTo` on the `StatusDescription` of the same span, in two adjacent statements | One `HasErrorStatus(description)` |
+| `TRACEA002` | Info | A read of the whole capture (`HasSpan`, `HasNoSpan`, `HasSpanCount`, `Captured`, `FindByOperationName`, `SpanTreeRenderer.Render`) on a capture that is not scoped to the test's trace, in a test that may run in parallel | `.InCurrentTrace()` where the capture is created |
+
+[What each rule reports, what it leaves alone, and the fix.](https://tracingassertions.dev/#analyzers)
 
 ## Family
 
