@@ -20,9 +20,13 @@ internal sealed class MatrixRows(TracingSymbols symbols)
     /// exclusion is taken to remove its rows.</summary>
     private static readonly object Unreadable = new();
 
+    /// <summary>How many rows are compared with the exclusions. Only a matrix that repeats values has more rows that are
+    /// excluded; it then counts as one with more than one row.</summary>
+    private const int MostCompared = 10_000;
+
     /// <summary>Whether a matrix gives more than one row. The rows are built one by one and no further than the second one
-    /// that counts, and not at all when a parameter has no value, so a large matrix costs no more than a small
-    /// one.</summary>
+    /// that counts, not at all when a parameter has no value, and no more than <see cref="MostCompared"/> are compared
+    /// with the exclusions, so a large matrix costs little more than a small one.</summary>
     /// <param name="attributes">The attributes of the test or of the class, with the data source and the
     /// exclusions.</param>
     /// <param name="parameters">The parameters of the test or of a constructor of the class.</param>
@@ -51,7 +55,10 @@ internal sealed class MatrixRows(TracingSymbols symbols)
             rows = rows.SelectMany(row => values.Select(row.Add));
         }
 
-        return rows.Where(row => !exclusions.Exists(exclusion => exclusion.SequenceEqual(row))).Skip(1).Any();
+        return rows
+            .Where((row, index) => index >= MostCompared || !exclusions.Exists(exclusion => exclusion.SequenceEqual(row)))
+            .Skip(1)
+            .Any();
     }
 
     /// <summary>Gets the values of a parameter: those its <c>[Matrix(...)]</c> lists, as often as it lists them, or each
@@ -105,7 +112,7 @@ internal sealed class MatrixRows(TracingSymbols symbols)
 
         return type.TypeKind is TypeKind.Enum
             ? [.. type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue).Select(static field => field.ConstantValue)
-                .Where(member => !Comparable(excluded).Any(value => Equals(Number(value), Number(member)))).Distinct()]
+                .Where(member => !Comparable(excluded).Any(value => Excludes(value, member!))).Distinct()]
             : [Unreadable];
     }
 
@@ -115,11 +122,22 @@ internal sealed class MatrixRows(TracingSymbols symbols)
     /// <returns>The values.</returns>
     private static ImmutableArray<TypedConstant> Listed(TypedConstant argument) => argument.IsNull ? [argument] : argument.Values;
 
-    /// <summary>Gets an integer of any type as a <see langword="decimal"/>, which compares by the number alone.</summary>
-    /// <param name="value">A value.</param>
-    /// <returns>The number, or the value itself when it is no integer.</returns>
-    private static object? Number(object? value)
-        => value is sbyte or byte or short or ushort or int or uint or long or ulong ? Convert.ToDecimal(value, CultureInfo.InvariantCulture) : value;
+    /// <summary>Whether a value excludes a member of an enum: converted to the number type of the enum, as TUnit does, it
+    /// is the member's number. A value that does not convert, for which TUnit throws, excludes none.</summary>
+    /// <param name="value">The excluded value.</param>
+    /// <param name="member">The number of the member, in the number type of the enum.</param>
+    /// <returns>Whether it does.</returns>
+    private static bool Excludes(object? value, object member)
+    {
+        try
+        {
+            return Equals(Convert.ChangeType(value, member.GetType(), CultureInfo.InvariantCulture), member);
+        }
+        catch (Exception exception) when (exception is FormatException or InvalidCastException or OverflowException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Gets values to compare as TUnit does (see <see cref="Value"/>).</summary>
     /// <param name="constants">The values in the attribute.</param>

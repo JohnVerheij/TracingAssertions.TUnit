@@ -1095,8 +1095,8 @@ internal sealed class UnscopedCaptureAnalyzerTests
             """], cancellationToken);
 
     /// <summary>TUnit 1.92.1 converts the <c>Excluding</c> values of an enum parameter without listed values to the number
-    /// type of the enum, so a <see langword="long"/> excludes a member of an <see langword="int"/> enum. A value that is no
-    /// number, which TUnit rejects, excludes none. A <c>[MatrixExclusion]</c> is not converted, so a
+    /// type of the enum, so a <see langword="long"/> or the digits in a <see langword="string"/> exclude a member of an
+    /// <see langword="int"/> enum. A value it cannot convert, which TUnit rejects, excludes none. A <c>[MatrixExclusion]</c> is not converted, so a
     /// <see langword="long"/> excludes no row there (reported).</summary>
     [Test]
     public Task EnumExclusions_AreConvertedOnlyInExcluding(CancellationToken cancellationToken)
@@ -1112,8 +1112,15 @@ internal sealed class UnscopedCaptureAnalyzerTests
                     await Assert.That(capture).HasSpan("order.ship." + region);
                 }
 
+                [Test, ParallelGroup("digits"), MatrixDataSource]
+                public async Task Digits([Matrix(Excluding = new object[] { "1" })] Region region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
                 [Test, ParallelGroup("rejected"), MatrixDataSource]
-                public async Task Rejected([Matrix(Excluding = new object[] { "Us" })] Region region)
+                public async Task Rejected([Matrix(Excluding = new object[] { "Us", long.MaxValue, null })] Region region)
                 {
                     using var capture = SpanCapture.ForSource("Shop.Shipping");
                     await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship." + region);
@@ -1146,6 +1153,33 @@ internal sealed class UnscopedCaptureAnalyzerTests
                 {
                     using var capture = SpanCapture.ForSource("Shop.Shipping");
                     await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+            }
+            """], cancellationToken);
+
+    /// <summary>An exclusion removes every row equal to it, so a value listed twice and excluded gives no row (left alone).
+    /// When so many equal rows are excluded that building them all would take long, here over sixteen million, the matrix
+    /// counts as more than one row (reported): the test would run into its timeout otherwise.</summary>
+    [Test]
+    public Task ExclusionOfRepeatedRows_IsFollowedUpToALimit(CancellationToken cancellationToken)
+        => AnalyzerHarness.VerifyAsync(new UnscopedCaptureAnalyzer(), [AnalyzerHarness.Usings + """
+            public class ShippingTests
+            {
+                [Test, ParallelGroup("few"), MatrixDataSource, MatrixExclusion("eu")]
+                public async Task Few([Matrix("eu", "eu")] string region)
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That(capture).HasSpan("order.ship." + region);
+                }
+
+                [Test, ParallelGroup("many"), MatrixDataSource, MatrixExclusion(
+            """
+            + string.Join(", ", Enumerable.Repeat("false", 24)) + ")]\n    public async Task Many("
+            + string.Join(", ", Enumerable.Range(0, 24).Select(static index => "[Matrix(false, false)] bool flag" + index.ToString(CultureInfo.InvariantCulture))) + """
+                    )
+                {
+                    using var capture = SpanCapture.ForSource("Shop.Shipping");
+                    await Assert.That({|TRACEA002:capture|}).HasSpan("order.ship");
                 }
             }
             """], cancellationToken);
