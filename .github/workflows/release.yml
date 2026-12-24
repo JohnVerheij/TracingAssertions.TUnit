@@ -23,6 +23,7 @@ jobs:
     with:
       package: TracingAssertions
       readme-samples: enforce
+      test-macos: false   # nothing in the package differs on macOS, and its runners are scarce
       release: true
     permissions:
       contents: read

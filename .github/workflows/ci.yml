@@ -28,6 +28,7 @@ jobs:
         analyzers/dotnet/cs/TracingAssertions.Analyzers.dll
         analyzers/dotnet/cs/TracingAssertions.CodeFixes.dll
       readme-samples: enforce
+      test-macos: false   # nothing in the package differs on macOS, and its runners are scarce
     permissions:
       contents: read
       id-token: write   # Codecov upload through OIDC
