@@ -16,7 +16,7 @@
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <!-- The version of the packages that ship it, as for the analyzers. -->
-    <Version>0.6.0</Version>
+    <Version>0.6.1</Version>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
