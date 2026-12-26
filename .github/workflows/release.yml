@@ -22,8 +22,11 @@ jobs:
     uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@46a4e6d9a5576d077792c22d0ca2ffb074806e88 # v2.0.0
     with:
       package: TracingAssertions
+      # The analyzers ship inside a package, packed by path from their own builds.
+      expected-package-files: |
+        analyzers/dotnet/cs/TracingAssertions.Analyzers.dll
+        analyzers/dotnet/cs/TracingAssertions.CodeFixes.dll
       readme-samples: enforce
-      test-macos: false   # nothing in the package differs on macOS, and its runners are scarce
       release: true
     permissions:
       contents: read
@@ -36,7 +39,7 @@ jobs:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30   # when GitHub is busy, each of the seven reads of the tag check can take almost three minutes
     permissions:
       contents: write       # GitHub release
       id-token: write       # NuGet Trusted Publishing and Sigstore signing
