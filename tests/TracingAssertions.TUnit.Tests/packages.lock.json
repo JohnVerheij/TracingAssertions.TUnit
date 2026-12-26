@@ -226,7 +226,7 @@
       "tracingassertions.codefixes": {
         "type": "Project",
         "dependencies": {
-          "TracingAssertions.Analyzers": "[0.6.0, )"
+          "TracingAssertions.Analyzers": "[0.6.1, )"
         }
       },
       "tracingassertions.tunit": {
@@ -234,7 +234,7 @@
         "dependencies": {
           "TUnit.Assertions": "[1.95.10, )",
           "TUnit.Core": "[1.95.10, )",
-          "TracingAssertions": "[0.6.0, )"
+          "TracingAssertions": "[0.6.1, )"
         }
       },
       "Microsoft.CodeAnalysis.CSharp": {
@@ -522,7 +522,7 @@
       "tracingassertions.codefixes": {
         "type": "Project",
         "dependencies": {
-          "TracingAssertions.Analyzers": "[0.6.0, )"
+          "TracingAssertions.Analyzers": "[0.6.1, )"
         }
       },
       "tracingassertions.tunit": {
@@ -530,7 +530,7 @@
         "dependencies": {
           "TUnit.Assertions": "[1.95.10, )",
           "TUnit.Core": "[1.95.10, )",
-          "TracingAssertions": "[0.6.0, )"
+          "TracingAssertions": "[0.6.1, )"
         }
       },
       "Microsoft.CodeAnalysis.CSharp": {
