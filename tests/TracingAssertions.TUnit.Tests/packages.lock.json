@@ -10,9 +10,9 @@
       },
       "Meziantou.Analyzer": {
         "type": "Direct",
-        "requested": "[3.0.362, )",
-        "resolved": "3.0.362",
-        "contentHash": "/HeB5mHXr5oL0TjU/96jCDMh7KDNrmxJQbSSeActdpv+4wK6NfB+HPwEXPAr5fG44V/3BYm3VdjTJXYPwvyORQ=="
+        "requested": "[3.0.363, )",
+        "resolved": "3.0.363",
+        "contentHash": "w7zFwgmsRGO9PIBgwt3w/PxH4xJR9L8GwdfJ14gvaFeKPqbkYXzf1P3sMUYZnfsxklnBcDtE1C09cIJHiyHu2A=="
       },
       "Microsoft.CodeAnalysis.CSharp.Workspaces": {
         "type": "Direct",
@@ -226,7 +226,7 @@
       "tracingassertions.codefixes": {
         "type": "Project",
         "dependencies": {
-          "TracingAssertions.Analyzers": "[0.6.0, )"
+          "TracingAssertions.Analyzers": "[0.6.1, )"
         }
       },
       "tracingassertions.tunit": {
@@ -234,7 +234,7 @@
         "dependencies": {
           "TUnit.Assertions": "[1.95.10, )",
           "TUnit.Core": "[1.95.10, )",
-          "TracingAssertions": "[0.6.0, )"
+          "TracingAssertions": "[0.6.1, )"
         }
       },
       "Microsoft.CodeAnalysis.CSharp": {
@@ -269,9 +269,9 @@
       },
       "Meziantou.Analyzer": {
         "type": "Direct",
-        "requested": "[3.0.362, )",
-        "resolved": "3.0.362",
-        "contentHash": "/HeB5mHXr5oL0TjU/96jCDMh7KDNrmxJQbSSeActdpv+4wK6NfB+HPwEXPAr5fG44V/3BYm3VdjTJXYPwvyORQ=="
+        "requested": "[3.0.363, )",
+        "resolved": "3.0.363",
+        "contentHash": "w7zFwgmsRGO9PIBgwt3w/PxH4xJR9L8GwdfJ14gvaFeKPqbkYXzf1P3sMUYZnfsxklnBcDtE1C09cIJHiyHu2A=="
       },
       "Microsoft.CodeAnalysis.CSharp.Workspaces": {
         "type": "Direct",
@@ -522,7 +522,7 @@
       "tracingassertions.codefixes": {
         "type": "Project",
         "dependencies": {
-          "TracingAssertions.Analyzers": "[0.6.0, )"
+          "TracingAssertions.Analyzers": "[0.6.1, )"
         }
       },
       "tracingassertions.tunit": {
@@ -530,7 +530,7 @@
         "dependencies": {
           "TUnit.Assertions": "[1.95.10, )",
           "TUnit.Core": "[1.95.10, )",
-          "TracingAssertions": "[0.6.0, )"
+          "TracingAssertions": "[0.6.1, )"
         }
       },
       "Microsoft.CodeAnalysis.CSharp": {
