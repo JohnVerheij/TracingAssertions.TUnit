@@ -10,9 +10,9 @@
       },
       "Meziantou.Analyzer": {
         "type": "Direct",
-        "requested": "[3.0.364, )",
-        "resolved": "3.0.364",
-        "contentHash": "Xcbyxs9N93IJ/boJLSbcXvavOmRkqRlCn1J2W8sioO0LUDx7IhB5JAT1kjBsBTYhv0LIxtCoPL4CrSy9dhM73g=="
+        "requested": "[3.0.365, )",
+        "resolved": "3.0.365",
+        "contentHash": "E/jzsj29ebSvdGfuj+OmLXlTPhnYFqKpXAQp+xfbkhcYyOHb1RNsqJysFUFGw5amJiFkxO5boE94WU9Mi8wI9w=="
       },
       "Microsoft.CodeAnalysis.BannedApiAnalyzers": {
         "type": "Direct",
@@ -89,9 +89,9 @@
       },
       "Meziantou.Analyzer": {
         "type": "Direct",
-        "requested": "[3.0.364, )",
-        "resolved": "3.0.364",
-        "contentHash": "Xcbyxs9N93IJ/boJLSbcXvavOmRkqRlCn1J2W8sioO0LUDx7IhB5JAT1kjBsBTYhv0LIxtCoPL4CrSy9dhM73g=="
+        "requested": "[3.0.365, )",
+        "resolved": "3.0.365",
+        "contentHash": "E/jzsj29ebSvdGfuj+OmLXlTPhnYFqKpXAQp+xfbkhcYyOHb1RNsqJysFUFGw5amJiFkxO5boE94WU9Mi8wI9w=="
       },
       "Microsoft.CodeAnalysis.BannedApiAnalyzers": {
         "type": "Direct",
